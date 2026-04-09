@@ -6,6 +6,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Maps;
+import org.jcodec.containers.mps.psi.PMTSection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.taktik.mpegts.sinks.MTSSink;
@@ -16,6 +17,7 @@ public class Streamer {
 
 	private MTSSource source;
 	private MTSSink sink;
+	//private final List<ProgramChangeListener> programChangeListenerList;
 
 	private ArrayBlockingQueue<MTSPacket> buffer;
 	private int bufferSize;
@@ -118,32 +120,42 @@ public class Streamer {
 			}
 
 			int pid = packet.getPid();
+			boolean changed = false;
 
 			if (pid == 0 && packet.isPayloadUnitStartIndicator()) {
 				ByteBuffer payload = packet.getPayload();
 				payload.rewind();
 				int pointer = payload.get() & 0xff;
 				payload.position(payload.position() + pointer);
-				patSection = PATSection.parse(payload);
+				patSection = PATSection.parsePAT(payload);
 				for (Integer pmtPid : pmtSection.keySet()) {
-					if (!patSection.getPrograms().values().contains(pmtPid)) {
+					if (patSection != null && pmtPid != null && !patSection.containsProgram(pmtPid)) {
 						pmtSection.remove(pmtPid);
+			//			changed = true;
 					}
 				}
+				notifyPatSection(packet, patSection);
 			}
 
 			if (pid != 0 && patSection!=null) {
-				if (patSection.getPrograms().values().contains(pid)) {
+				PROGSection prog;
+				if ((prog = patSection.getProgramByPID(pid)) != null) {
 					if (packet.isPayloadUnitStartIndicator()) {
 						ByteBuffer payload = packet.getPayload();
 						payload.rewind();
 						int pointer = payload.get() & 0xff;
 						payload.position(payload.position() + pointer);
-						pmtSection.put(pid, PMTSection.parse(payload));
+						PMTSection pmt = PMTSection.parsePMT(payload);
+						pmtSection.put(pid, pmt);
+			//			changed = true;
+						notifyPmtSection(packet, pmt);
 					}
 				}
-
 			}
+
+			//if (changed) {
+			//	notifyProgramChangeListener(patSection, pmtSection);
+			//}
 
 			// Check PID matches PCR PID
 			if (true) {//mtsPacket.pid == pmt.getPcrPid()) {
@@ -177,17 +189,17 @@ public class Streamer {
 								firstPcrTime = pcrTime;
 								//firstPcrPacketCount = pcrPidPacketCount;
 							} else if (pcrValue > firstPcrValue) {
-								sleepNanosOrig = ((pcrValue - firstPcrValue) / 27 * 1000) - (pcrTime - firstPcrTime);
+								sleepNanosOrig = (((pcrValue - firstPcrValue) * 1000) / 27) - (pcrTime - firstPcrTime);
 							}
 
 							// Compute sleepNanosPrevious
 							Long sleepNanosPrevious = null;
 							if (lastPcrValue != null && lastPcrTime != null) {
 								if (pcrValue <= lastPcrValue) {
-									System.err.println("PCR discontinuity ! "  + packet.getPid());
+									log.warn("PCR discontinuity ! {}", packet.getPid());
 									resetState = true;
 								} else {
-									sleepNanosPrevious = ((pcrValue - lastPcrValue) / 27 * 1000) - (pcrTime - lastPcrTime);
+									sleepNanosPrevious = (((pcrValue - lastPcrValue) * 1000) / 27) - (pcrTime - lastPcrTime);
 								}
 							}
 							log.atDebug().log("pcrValue={}, lastPcrValue={}, sleepNanosPrevious={}, sleepNanosOrig={}",
@@ -220,7 +232,10 @@ public class Streamer {
 
 			// Sleep if needed
 			if (sleepNanos > 0) {
-				log.trace("Sleeping " + sleepNanos / 1000000 + " millis, " + sleepNanos % 1000000 + " nanos");
+				log.atTrace().setMessage("Sleeping {} millis, {} nanos")
+						.addArgument(sleepNanos / 1000000)
+						.addArgument(sleepNanos % 1000000)
+						.log();
 				try {
 					Thread.sleep(sleepNanos / 1000000, (int) (sleepNanos % 1000000));
 				} catch (InterruptedException e) {
@@ -241,6 +256,22 @@ public class Streamer {
 		}
 		log.info("Sent {} MPEG-TS packets", packetCount);
 	}
+
+	protected void notifyPmtSection(MTSPacket packet, PMTSection pmtSection) {
+		sink.notifyPmtSection(packet, pmtSection);
+	}
+
+	protected void notifyPatSection(MTSPacket packet, PATSection patSection) {
+		sink.notifyPatSection(packet, patSection);
+	}
+
+	//private void notifyProgramChangeListener(PATSection patSection, TreeMap<Integer, PMTSection> pmtSection) {
+	//	if (!programChangeListenerList.isEmpty()) {
+	//		for (ProgramChangeListener listener : programChangeListenerList) {
+	//			listener.notify(patSection, pmtSection);
+	//		}
+	//	}
+	//}
 
 	private void preBuffer() throws Exception {
 		MTSPacket packet;
@@ -287,7 +318,11 @@ public class Streamer {
 	public static class StreamerBuilder {
 		private MTSSink sink;
 		private MTSSource source;
-		private int bufferSize = 1000;
+		private int bufferSize;
+
+		public StreamerBuilder() {
+			setBufferSize(1000);
+		}
 
 		public StreamerBuilder setSink(MTSSink sink) {
 			this.sink = sink;

@@ -49,6 +49,9 @@ public class PSISection {
 		}
 
 		int sectionLength = w0 & 0xfff;
+		if (sectionLength < 9 || sectionLength > 0x3fd) {
+			return null;
+		}
 
 		data.limit(data.position() + sectionLength);
 
