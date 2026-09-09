@@ -103,53 +103,6 @@ public class InterruptableMTSSource extends AbstractMTSSource {
         return nextSourcePacket;
     }
 
-    private MTSPacket getNextSourcePacket() throws Exception {
-        if (intermission != null) {
-            MTSPacket packet = nextIntermissionPacket != null
-                    ? nextIntermissionPacket
-                    : intermission.nextPacket();
-            if (packet != null) {
-                nextIntermissionPacket = intermission.nextPacket();
-                return packet;
-            }
-            try {
-                intermission.close();
-            } catch (Exception e) {
-                LOGGER.warn("close", e);
-            }
-            intermission = null;
-        }
-        if (nextSourcePacket == null) {
-            nextSourcePacket = source.nextPacket();
-        }
-        if (nextSourcePacket != null && !queue.isEmpty() && nextSourcePacket.isAdaptationFieldExist()) {
-            MTSPacket.AdaptationField field = nextSourcePacket.getAdaptationField();
-            if (field != null && field.isPcrFlag() && field.isRandomAccessIndicator()) {
-                while (!queue.isEmpty() && intermission == null) {
-                    intermission = queue.poll();
-                    if (intermission != null) {
-                        nextIntermissionPacket = intermission.nextPacket();
-                        while (nextIntermissionPacket instanceof MTSMarkerPacket) {
-                            nextIntermissionPacket = intermission.nextPacket();
-                        }
-                        if (nextIntermissionPacket != null) {
-                            return MTSPacket.endOfSource();
-                        }
-                        try {
-                            intermission.close();
-                            intermission = null;
-                        } catch (Exception e) {
-                            LOGGER.warn("intermission", e);
-                        }
-                    }
-                }
-            }
-        }
-        MTSPacket packet = nextSourcePacket;
-        nextSourcePacket = source.nextPacket();
-        return packet;
-    }
-
     @Override
     protected void closeInternal() throws Exception {
         source.close();

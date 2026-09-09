@@ -13,6 +13,7 @@ public class RunOnce implements Runnable {
     }
 
     private RunOnce(Runnable runnable) {
+        //noinspection NonAtomicOperationOnVolatileField
         task = new Runnable() {
             @Override
             public synchronized void run() {

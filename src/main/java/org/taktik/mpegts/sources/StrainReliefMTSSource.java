@@ -18,7 +18,7 @@ public class StrainReliefMTSSource extends AbstractMTSSource {
     private final TransferQueue<MTSPacket> sourceQueue;
     private final MTSSource reliefSource;
     private boolean isStrainRelief;
-    private long pollMillis;
+    private final long pollMillis;
     private final Semaphore sem;
     private final Thread worker;
 
@@ -103,8 +103,14 @@ public class StrainReliefMTSSource extends AbstractMTSSource {
 
         private MTSSource source;
         private ResettableMTSSource relief;
-        private int queueSize = 20;
-        private long pollMillis = 1000 / 30;
+        private int queueSize;
+        private long pollMillis;
+
+        private StrainReliefMTSSourceBuilder() {
+            this
+                    .queueSize(20)
+                    .pollMillis(1000 / 30);
+        }
 
         public StrainReliefMTSSourceBuilder source(MTSSource source) {
             this.source = source;

@@ -58,7 +58,7 @@ public class MTSPacketImpl extends PacketSupport implements MTSPacket {
 
 			public void write(ByteBuffer buffer) {
 				buffer.putInt((int) ((base & 0x1FFFFFFFFL) >> 1));
-				int middleByte = 0;
+				long middleByte = 0;
 				middleByte |= ((base & 0x1) << 7);
 				middleByte |= ((reserved & 0x3F) << 1);
 				middleByte |= ((extension & 0x1FF) >> 8);

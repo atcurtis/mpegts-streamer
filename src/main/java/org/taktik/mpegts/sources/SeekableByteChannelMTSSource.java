@@ -107,9 +107,11 @@ public class SeekableByteChannelMTSSource extends AbstractByteChannelMTSSource<S
 
 	public static class SeekableByteChannelMTSSourceBuilder {
 		private SeekableByteChannel byteChannel;
-		private int bufferSize = 65536;
+		private int bufferSize;
 
-		private SeekableByteChannelMTSSourceBuilder(){}
+		private SeekableByteChannelMTSSourceBuilder() {
+			setBufferSize(65536);
+		}
 
 		public SeekableByteChannelMTSSourceBuilder setByteChannel(SeekableByteChannel byteChannel) {
 			this.byteChannel = byteChannel;

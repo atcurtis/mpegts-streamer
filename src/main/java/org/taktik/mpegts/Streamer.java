@@ -18,12 +18,12 @@ import org.taktik.mpegts.sources.MTSSource;
 public class Streamer {
 	static final Logger log = LoggerFactory.getLogger("streamer");
 
-	private MTSSource source;
-	private MTSSink sink;
-	private ContinuityFixer continuityFixer;
+	private final MTSSource source;
+	private final MTSSink sink;
+	private final ContinuityFixer continuityFixer;
 
 	private ArrayBlockingQueue<MTSPacket> buffer;
-	private int bufferSize;
+	private final int bufferSize;
 	private boolean streamingShouldStop;
 
 	private PATSection patSection;
@@ -150,7 +150,7 @@ public class Streamer {
 				patSection = PATSection.parse(payload);
 				ArrayList<Integer> remove = new ArrayList<>();
 				for (Integer pmtPid : pmtSection.keySet()) {
-					if (!patSection.getPrograms().values().contains(pmtPid)) {
+					if (patSection == null || !patSection.getPrograms().containsValue(pmtPid)) {
 						remove.add(pmtPid);
 					}
 				}
@@ -158,7 +158,7 @@ public class Streamer {
 			}
 
 			if (pid != 0 && patSection!=null) {
-				if (patSection.getPrograms().values().contains(pid)) {
+				if (patSection.getPrograms().containsValue(pid)) {
 					if (packet.isPayloadUnitStartIndicator()) {
 						ByteBuffer payload = packet.getPayload();
 						payload.rewind();
