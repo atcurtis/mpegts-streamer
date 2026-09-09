@@ -1,8 +1,12 @@
 package org.taktik.mpegts;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Maps;
@@ -16,10 +20,10 @@ public class Streamer {
 
 	private MTSSource source;
 	private MTSSink sink;
+	private ContinuityFixer continuityFixer;
 
 	private ArrayBlockingQueue<MTSPacket> buffer;
 	private int bufferSize;
-	private boolean endOfSourceReached;
 	private boolean streamingShouldStop;
 
 	private PATSection patSection;
@@ -28,35 +32,39 @@ public class Streamer {
 	private Thread bufferingThread;
 	private Thread streamingThread;
 
-	private Streamer(MTSSource source, MTSSink sink, int bufferSize) {
+	private final Semaphore bufferFull;
+
+	private Streamer(MTSSource source, MTSSink sink, int bufferSize, ContinuityFixer continuityFixer) {
 		this.source = source;
 		this.sink = sink;
 		this.bufferSize = bufferSize;
+		this.continuityFixer = continuityFixer;
+		bufferFull = new Semaphore(0);
 	}
 
 	public void stream() {
 		buffer = new ArrayBlockingQueue<>(bufferSize);
 		patSection = null;
 		pmtSection = Maps.newTreeMap();
-		endOfSourceReached = false;
 		streamingShouldStop = false;
-		log.info("PreBuffering {} packets", bufferSize);
-		try {
-			preBuffer();
-		} catch (Exception e) {
-			throw new IllegalStateException("Error while bufering", e);
-		}
-		log.info("Done PreBuffering");
 
 		bufferingThread = Thread.ofVirtual().name("buffering").start(this::fillBuffer);
 		//bufferingThread = Thread.startVirtualThread(this::fillBuffer);
 		//bufferingThread = new Thread(this::fillBuffer, "buffering");
 		//bufferingThread.start();
+		streamingThread = Thread.ofVirtual().name("streaming").unstarted(this::internalStream);
 
-		//streamingThread = new Thread(this::internalStream, "streaming");
+		log.info("Waiting for buffers to fill");
+        try {
+            waitForBufferFull();
+        } catch (InterruptedException e) {
+            log.error("interrupted", e);
+        }
+
+        //streamingThread = new Thread(this::internalStream, "streaming");
 		//streamingThread = Thread.startVirtualThread(this::internalStream);
-		streamingThread = Thread.ofVirtual().name("streaming").start(this::internalStream);
-		//streamingThread.start();
+		//streamingThread = Thread.ofVirtual().name("streaming").start(this::internalStream);
+		streamingThread.start();
 	}
 
 	public void stop() {
@@ -78,6 +86,15 @@ public class Streamer {
 
 
 	private void internalStream() {
+		try {
+			internalStream0();
+		} catch (Exception ex) {
+			log.error("internalStream interrupted", ex);
+		} finally {
+			log.info("internalStream ended");
+		}
+	}
+	private void internalStream0() throws InterruptedException {
 		boolean resetState = false;
 		MTSPacket packet;
 		long packetCount = 0;
@@ -90,6 +107,7 @@ public class Streamer {
 		Long lastPcrTime = null;
 		//Long lastPcrPacketCount = null;
 		Long averageSleep = null;
+		boolean isNextSource = true;
 		while (!streamingShouldStop) {
 			if (resetState) {
 				pcrCount = 0;
@@ -104,17 +122,22 @@ public class Streamer {
 			// Initialize time to sleep
 			long sleepNanos = 0;
 
-			packet = buffer.poll();
+			packet = buffer.poll(1, TimeUnit.SECONDS);
 
 			if (packet == null) {
-				if (endOfSourceReached) {
-					packet = buffer.poll();
-					if (packet == null) {
-						break;
-					}
-				} else {
-					continue;
+				continue;
+			}
+			if (packet instanceof EndOfStream) {
+				log.info("EndOfStream");
+				break;
+			}
+			if (packet instanceof EndOfSource) {
+				log.info("EndOfSource {}", isNextSource);
+				if (!isNextSource) {
+					continuityFixer.nextSource();
+					isNextSource = true;
 				}
+				continue;
 			}
 
 			int pid = packet.getPid();
@@ -125,11 +148,13 @@ public class Streamer {
 				int pointer = payload.get() & 0xff;
 				payload.position(payload.position() + pointer);
 				patSection = PATSection.parse(payload);
+				ArrayList<Integer> remove = new ArrayList<>();
 				for (Integer pmtPid : pmtSection.keySet()) {
 					if (!patSection.getPrograms().values().contains(pmtPid)) {
-						pmtSection.remove(pmtPid);
+						remove.add(pmtPid);
 					}
 				}
+				remove.forEach(pmtSection::remove);
 			}
 
 			if (pid != 0 && patSection!=null) {
@@ -142,8 +167,10 @@ public class Streamer {
 						pmtSection.put(pid, PMTSection.parse(payload));
 					}
 				}
-
 			}
+
+			isNextSource = false;
+			continuityFixer.fixContinuity(packet);
 
 			// Check PID matches PCR PID
 			if (true) {//mtsPacket.pid == pmt.getPcrPid()) {
@@ -220,12 +247,11 @@ public class Streamer {
 
 			// Sleep if needed
 			if (sleepNanos > 0) {
-				log.trace("Sleeping " + sleepNanos / 1000000 + " millis, " + sleepNanos % 1000000 + " nanos");
-				try {
-					Thread.sleep(sleepNanos / 1000000, (int) (sleepNanos % 1000000));
-				} catch (InterruptedException e) {
-					log.warn("Streaming sleep interrupted!");
-				}
+				long millis = sleepNanos / 1000000;
+				int nanos = Math.toIntExact(sleepNanos % 1000000);
+				log.trace("Sleeping {} millis, {} nanos", millis, nanos);
+                //noinspection BusyWait
+                Thread.sleep(millis, nanos);
 			}
 
 			// Stream packet
@@ -242,12 +268,10 @@ public class Streamer {
 		log.info("Sent {} MPEG-TS packets", packetCount);
 	}
 
-	private void preBuffer() throws Exception {
-		MTSPacket packet;
-		int packetNumber = 0;
-		while ((packetNumber < bufferSize) && (packet = source.nextPacket()) != null) {
-			buffer.add(packet);
-			packetNumber++;
+	public void waitForBufferFull() throws InterruptedException {
+		bufferFull.drainPermits();
+		if (buffer.remainingCapacity() > 0) {
+			bufferFull.acquire();
 		}
 	}
 
@@ -256,19 +280,29 @@ public class Streamer {
 			MTSPacket packet;
 			while (!streamingShouldStop && (packet = source.nextPacket()) != null) {
 				boolean put = false;
-				while (!put) {
+				do {
 					try {
-						buffer.put(packet);
+						if (!buffer.offer(packet)) {
+							bufferFull.release();
+							buffer.put(packet);
+						}
 						put = true;
 					} catch (InterruptedException ignored) {
 
 					}
-				}
+				} while (!put);
 			}
 		} catch (Exception e) {
 			log.error("Error reading from source", e);
 		} finally {
-			endOfSourceReached = true;
+			for (;;) {
+				try {
+					buffer.put(EndOfStream.INSTANCE);
+					break;
+				} catch (InterruptedException ex) {
+					log.warn("EndOfSource interrupted", ex);
+				}
+			}
 		}
 	}
 
@@ -287,7 +321,8 @@ public class Streamer {
 	public static class StreamerBuilder {
 		private MTSSink sink;
 		private MTSSource source;
-		private int bufferSize = 1000;
+		private int bufferSize = 64;
+		private ContinuityFixer continuityFixer = NopContinuityFixer.INSTANCE;
 
 		public StreamerBuilder setSink(MTSSink sink) {
 			this.sink = sink;
@@ -304,10 +339,29 @@ public class Streamer {
 			return this;
 		}
 
+		public StreamerBuilder setContinuityFixer(ContinuityFixer continuityFixer) {
+			this.continuityFixer = Objects.requireNonNull(continuityFixer);
+			return this;
+		}
+
 		public Streamer build() {
 			Preconditions.checkNotNull(sink);
 			Preconditions.checkNotNull(source);
-			return new Streamer(source, sink, bufferSize);
+			return new Streamer(source, sink, bufferSize, continuityFixer);
+		}
+	}
+
+	private static final class NopContinuityFixer implements ContinuityFixer {
+
+		private static final ContinuityFixer INSTANCE = new NopContinuityFixer();
+
+		@Override
+		public void nextSource() {
+		}
+
+		@Override
+		public void fixContinuity(MTSPacket tsPacket) {
+
 		}
 	}
 }

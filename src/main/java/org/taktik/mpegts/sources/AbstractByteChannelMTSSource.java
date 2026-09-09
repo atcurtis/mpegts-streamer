@@ -6,35 +6,43 @@ import java.nio.channels.ByteChannel;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.taktik.ioutils.NIOUtils;
 import org.taktik.mpegts.Constants;
 import org.taktik.mpegts.MTSPacket;
 
 public abstract class AbstractByteChannelMTSSource<T extends ByteChannel> extends AbstractBlockingMTSSource {
 	static final Logger log = LoggerFactory.getLogger("source");
 
-	private static final int BUFFER_SIZE = Constants.MPEGTS_PACKET_SIZE * 1000;
-
-	protected ByteBuffer buffer;
+	protected final int bufferSize;
+	protected final ByteBuffer buffer;
 	protected T byteChannel;
+	private boolean endOfSource;
+	private boolean endOfSourceSent;
 
 
-	protected AbstractByteChannelMTSSource(T byteChannel) throws IOException {
-		this.byteChannel = byteChannel;
+	protected AbstractByteChannelMTSSource(int bufferSize, T byteChannel) throws IOException {
+        this.bufferSize = Math.max(bufferSize, Constants.MPEGTS_PACKET_SIZE * 5);
+        this.byteChannel = byteChannel;
+		this.buffer = ByteBuffer.allocate(bufferSize).flip();
 		fillBuffer();
 	}
 
+	public boolean isEndOfSource() {
+		return endOfSource;
+	}
+
 	protected boolean fillBuffer() throws IOException {
-		buffer = ByteBuffer.allocate(BUFFER_SIZE);
-		return fillBuffer(buffer);
+		int rem = buffer.remaining();
+		if (rem < Constants.MPEGTS_PACKET_SIZE || rem < buffer.capacity() / 2) {
+			buffer.compact();
+			return fillBuffer(buffer);
+		}
+		return true;
 	}
 
 	protected boolean fillBuffer(ByteBuffer buffer) throws IOException {
-		if (NIOUtils.read(byteChannel, buffer) <= 0) {
-			return false;
-		}
+		endOfSource = byteChannel.read(buffer) < 0;
 		buffer.flip();
-		return true;
+		return buffer.remaining() >= Constants.MPEGTS_PACKET_SIZE;
 	}
 
 	protected boolean lastBuffer() {
@@ -43,7 +51,17 @@ public abstract class AbstractByteChannelMTSSource<T extends ByteChannel> extend
 
 	@Override
 	protected MTSPacket nextPacketBlocking() throws IOException {
-		ByteBuffer packetBuffer = null;
+		MTSPacket packet = nextPacketBlocking0();
+		if (packet == null && !endOfSourceSent) {
+			endOfSourceSent = true;
+			return MTSPacket.endOfSource();
+		}
+		endOfSourceSent &= packet == null;
+		return packet;
+	}
+
+	protected MTSPacket nextPacketBlocking0() throws IOException {
+		byte[] packetBuffer = null;
 		while (true) {
 			boolean foundFirstMarker = false;
 			int skipped = 0;
@@ -56,10 +74,10 @@ public abstract class AbstractByteChannelMTSSource<T extends ByteChannel> extend
 						return null;
 					}
 				}
-				if ((buffer.get(buffer.position()) & 0xff) == Constants.TS_MARKER) {
+				if ((buffer.get() & 0xff) == Constants.TS_MARKER) {
+					buffer.position(buffer.position() - 1);
 					foundFirstMarker = true;
 				} else {
-					buffer.position(buffer.position() + 1);
 					skipped++;
 				}
 			}
@@ -69,9 +87,10 @@ public abstract class AbstractByteChannelMTSSource<T extends ByteChannel> extend
 			if (buffer.remaining() >= Constants.MPEGTS_PACKET_SIZE) {
 				if ((buffer.remaining() == Constants.MPEGTS_PACKET_SIZE) ||
 						(buffer.get(buffer.position() + Constants.MPEGTS_PACKET_SIZE) & 0xff) == Constants.TS_MARKER) {
-					packetBuffer = buffer.slice();
-					packetBuffer.limit(Constants.MPEGTS_PACKET_SIZE);
-					buffer.position(buffer.position() + Constants.MPEGTS_PACKET_SIZE);
+					if (packetBuffer == null) {
+						packetBuffer = new byte[Constants.MPEGTS_PACKET_SIZE];
+					}
+					buffer.get(packetBuffer);
 				} else {
 					log.info("no second marker found");
 					buffer.position(buffer.position() + 1);
@@ -79,18 +98,16 @@ public abstract class AbstractByteChannelMTSSource<T extends ByteChannel> extend
 			} else if (!lastBuffer()) {
 				log.info("NEW BUFFER");
 
-				ByteBuffer newBuffer = ByteBuffer.allocate(BUFFER_SIZE);
-				newBuffer.put(buffer);
-				buffer = newBuffer;
 				if (!fillBuffer(buffer)) {
 					return null;
 				}
 				if (buffer.remaining() >= Constants.MPEGTS_PACKET_SIZE) {
 					if ((buffer.remaining() == Constants.MPEGTS_PACKET_SIZE) ||
 							(buffer.get(buffer.position() + Constants.MPEGTS_PACKET_SIZE) & 0xff) == Constants.TS_MARKER) {
-						packetBuffer = buffer.slice();
-						packetBuffer.limit(Constants.MPEGTS_PACKET_SIZE);
-						buffer.position(buffer.position() + Constants.MPEGTS_PACKET_SIZE);
+						if (packetBuffer == null) {
+							packetBuffer = new byte[Constants.MPEGTS_PACKET_SIZE];
+						}
+						buffer.get(packetBuffer);
 					} else {
 						log.info("no second marker found");
 						buffer.position(buffer.position() + 1);
@@ -105,7 +122,7 @@ public abstract class AbstractByteChannelMTSSource<T extends ByteChannel> extend
 			if (packetBuffer != null) {
 				// Parse the packet
 				try {
-					return new MTSPacket(packetBuffer);
+					return MTSPacket.of(packetBuffer);
 				} catch (Exception e) {
 					packetBuffer = null;
 					log.warn("Error parsing packet", e);

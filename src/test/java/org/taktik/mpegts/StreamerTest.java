@@ -43,10 +43,10 @@ public class StreamerTest {
 
 
 		//ResettableMTSSource ts1 = MTSSources.from(new File("/Users/abaudoux/Downloads/EBSrecording.mpg"));
-		ResettableMTSSource ts1 = MTSSources.from(tsFile);
-		ResettableMTSSource ts2 = MTSSources.from(tsFile);
+		//ResettableMTSSource ts1 = MTSSources.from(tsFile);
+		//ResettableMTSSource ts2 = MTSSources.from(tsFile);
 
-		((SeekableByteChannelMTSSource) ts1).seek(202500000L);
+		//((SeekableByteChannelMTSSource) ts1).seek(202500000L);
 
 		// media132, media133 --> ok
 		// media133, media132 --> ok
@@ -56,10 +56,9 @@ public class StreamerTest {
 		// Build source
 
 		MTSSource source = ProgMTSSource.builder()
-				.addSource(ts1)
-				.addSource(ts2)
+				.addSource(tsFile)
+				.addSource(tsFile)
 				.loops(2)
-				.setFixContinuity(true)
 				.build();
 
 		// build streamer
@@ -67,6 +66,7 @@ public class StreamerTest {
 				.setSource(source)
 				//.setSink(ByteChannelSink.builder().setByteChannel(fc).build())
 				.setSink(transport)
+				//.setContinuityFixer(new ContinuityFixerImpl())
 				.build();
 
 		// Start streaming

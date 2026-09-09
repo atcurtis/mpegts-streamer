@@ -1,26 +1,24 @@
 package org.taktik.mpegts.sources;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.channels.ByteChannel;
 
 import com.google.common.base.Preconditions;
-import org.taktik.ioutils.NIOUtils;
-import org.taktik.mpegts.Constants;
-import org.taktik.mpegts.MTSPacket;
 
 public class ByteChannelMTSSource extends AbstractByteChannelMTSSource<ByteChannel> {
 
-	private ByteChannelMTSSource(ByteChannel byteChannel) throws IOException {
-		super(byteChannel);
+	private ByteChannelMTSSource(int bufferSize, ByteChannel byteChannel) throws IOException {
+		super(bufferSize, byteChannel);
 	}
 
 	public static ByteChannelMTSSourceBuilder builder() {
 		return new ByteChannelMTSSourceBuilder();
 	}
 
-	public static class ByteChannelMTSSourceBuilder {
+	public static class ByteChannelMTSSourceBuilder
+			implements MTSSourceBuilder<ByteChannelMTSSource, ByteChannelMTSSourceBuilder> {
 		private ByteChannel byteChannel;
+		private int bufferSize = 65536;
 
 		private ByteChannelMTSSourceBuilder(){}
 
@@ -29,9 +27,14 @@ public class ByteChannelMTSSource extends AbstractByteChannelMTSSource<ByteChann
 			return this;
 		}
 
+		public ByteChannelMTSSourceBuilder setBufferSize(int bufferSize) {
+			this.bufferSize = bufferSize;
+			return this;
+		}
+
 		public ByteChannelMTSSource build() throws IOException {
 			Preconditions.checkNotNull(byteChannel, "byteChannel cannot be null");
-			return new ByteChannelMTSSource(byteChannel);
+			return new ByteChannelMTSSource(bufferSize, byteChannel);
 		}
 	}
 }

@@ -14,8 +14,8 @@ public class SeekableByteChannelMTSSource extends AbstractByteChannelMTSSource<S
 	private long lastRandomPosition = -1;
 	private long mark = -1;
 
-	private SeekableByteChannelMTSSource(SeekableByteChannel byteChannel) throws IOException {
-		super(byteChannel);
+	private SeekableByteChannelMTSSource(int bufferSize, SeekableByteChannel byteChannel) throws IOException {
+		super(bufferSize, byteChannel);
 	}
 
 	public static SeekableByteChannelMTSSourceBuilder builder() {
@@ -23,9 +23,15 @@ public class SeekableByteChannelMTSSource extends AbstractByteChannelMTSSource<S
 	}
 
 	@Override
-	public void reset() throws IOException {
+	public void reset() throws Exception {
+		super.reset();
 		lastRandomPosition = -1;
-		byteChannel.position(0);
+		position(0);
+	}
+
+	private void position(long position) throws IOException {
+		byteChannel.position(position);
+		buffer.clear().flip();
 		fillBuffer();
 	}
 
@@ -37,8 +43,7 @@ public class SeekableByteChannelMTSSource extends AbstractByteChannelMTSSource<S
 	@Override
 	public void rewind() throws IOException {
 		if (mark >= 0L) {
-			byteChannel.position(mark);
-			fillBuffer();
+			position(mark);
 		} else {
 			throw new IllegalStateException();
 		}
@@ -61,15 +66,14 @@ public class SeekableByteChannelMTSSource extends AbstractByteChannelMTSSource<S
 		return packet;
 	}
 
-	public void seek(long pcr) throws IOException {
+	public void seek(long pcr) throws Exception {
 		long minPos = 0L;
 		long maxPos = byteChannel.size();
 		long lastSeekPos = -1;
 		while (minPos + Constants.MPEGTS_PACKET_SIZE < maxPos) {
 			long seekPos = (maxPos + minPos) / 2;
 			seekPos -= seekPos % Constants.MPEGTS_PACKET_SIZE;
-			byteChannel.position(seekPos);
-			fillBuffer();
+			position(seekPos);
 			if (seekPos == lastSeekPos) {
 				return;
 			}
@@ -78,7 +82,7 @@ public class SeekableByteChannelMTSSource extends AbstractByteChannelMTSSource<S
 				MTSPacket packet = nextPacketBlocking();
 				if (packet == null) {
 					reset();
-					throw new IOException("Position not found");
+					throw new IOException("Position not found: " + pcr);
 				}
 				if (!packet.isAdaptationFieldExist()) {
 					continue;
@@ -95,8 +99,7 @@ public class SeekableByteChannelMTSSource extends AbstractByteChannelMTSSource<S
 					minPos = position + Constants.MPEGTS_PACKET_SIZE;
 					break;
 				}
-				byteChannel.position(position);
-				fillBuffer();
+				position(position);
 				return;
 			}
 		}
@@ -104,6 +107,7 @@ public class SeekableByteChannelMTSSource extends AbstractByteChannelMTSSource<S
 
 	public static class SeekableByteChannelMTSSourceBuilder {
 		private SeekableByteChannel byteChannel;
+		private int bufferSize = 65536;
 
 		private SeekableByteChannelMTSSourceBuilder(){}
 
@@ -112,9 +116,14 @@ public class SeekableByteChannelMTSSource extends AbstractByteChannelMTSSource<S
 			return this;
 		}
 
+		public SeekableByteChannelMTSSourceBuilder setBufferSize(int bufferSize) {
+			this.bufferSize = bufferSize;
+			return this;
+		}
+
 		public SeekableByteChannelMTSSource build() throws IOException {
 			Preconditions.checkNotNull(byteChannel, "byteChannel cannot be null");
-			return new SeekableByteChannelMTSSource(byteChannel);
+			return new SeekableByteChannelMTSSource(bufferSize, byteChannel);
 		}
 	}
 }

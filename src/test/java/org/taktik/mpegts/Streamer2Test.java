@@ -23,10 +23,12 @@ public class Streamer2Test {
 				.setTtl(1)
 				.build()) {
 
-			MTSSource ts1 = HTTPMTSSource.builder().setURI("https://ott.dolby.com/OnDelKits/DDP/Dolby_Digital_Plus_Online_Delivery_Kit_v1.4.1/Test_Signals/muxed_streams/MPEG2TS/Example/ChID_voices_1280x720p_25fps_h264_6ch_256kbps_ddp.ts").build();
+			Thread.sleep(5000L);
+
+			MTSSource ts1 = MTSBuffer.builder().source(URIMTSSource.builder().setURI("https://ott.dolby.com/OnDelKits/DDP/Dolby_Digital_Plus_Online_Delivery_Kit_v1.4.1/Test_Signals/muxed_streams/MPEG2TS/Example/ChID_voices_1280x720p_25fps_h264_6ch_256kbps_ddp.ts").build()).build().start().awaitFilled();
 			//MTSSource ts1 = HTTPMTSSource.builder().setURI("https://filesamples.com/samples/video/ts/sample_640x360.ts").build();
 			//MTSSource ts2 = HTTPMTSSource.builder().setURI("https://filesamples.com/samples/video/ts/sample_640x360.ts").build();
-			MTSSource ts2 = HTTPMTSSource.builder().setURI("https://ott.dolby.com/OnDelKits/DDP/Dolby_Digital_Plus_Online_Delivery_Kit_v1.4.1/Test_Signals/muxed_streams/MPEG2TS/Example/ChID_voices_1280x720p_25fps_h264_6ch_256kbps_ddp.ts").build();
+			MTSSource ts2 = MTSBuffer.builder().source(URIMTSSource.builder().setURI("https://ott.dolby.com/OnDelKits/DDP/Dolby_Digital_Plus_Online_Delivery_Kit_v1.4.1/Test_Signals/muxed_streams/MPEG2TS/Example/ChID_voices_1280x720p_25fps_h264_6ch_256kbps_ddp.ts").build()).build().start();
 
 			// media132, media133 --> ok
 			// media133, media132 --> ok
@@ -36,9 +38,8 @@ public class Streamer2Test {
 			// Build source
 
 			MTSSource source = ProgMTSSource.builder()
-					.addSource(ts1)
-					.addSource(ts2)
-					.setFixContinuity(true)
+					.addSource("first", ts1)
+					.addSource("second", ts2)
 					.build();
 
 			// build streamer
@@ -46,6 +47,8 @@ public class Streamer2Test {
 					.setSource(source)
 					//.setSink(ByteChannelSink.builder().setByteChannel(fc).build())
 					.setSink(PCRDebugTransportFilter.wrap(transport))
+					.setBufferSize(16)
+					.setContinuityFixer(new ContinuityFixerImpl())
 					.build();
 
 			// Start streaming

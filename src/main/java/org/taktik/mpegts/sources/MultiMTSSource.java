@@ -14,23 +14,17 @@ public class MultiMTSSource extends AbstractMTSSource {
 	private List<MTSSource> sources;
 	private MTSSource currentSource;
 	private int idx;
-	private boolean fixContinuity;
 
-	private ContinuityFixer continuityFixer;
 	private int maxLoops;
 	private int currentLoop;
 	private boolean closeCurrentSource;
 
-	protected MultiMTSSource(boolean fixContinuity, int maxloops, Collection<MTSSource> sources) {
+	protected MultiMTSSource(int maxloops, Collection<MTSSource> sources) {
 		Preconditions.checkArgument(sources.size() > 0, "Multisource must at least contain one source");
 		Preconditions.checkArgument(maxloops != 0, "Cannot loop zero times");
 		this.sources = Lists.newArrayList(sources);
-		this.fixContinuity = fixContinuity;
 		idx = 0;
 		currentSource = this.sources.get(0);
-		if (fixContinuity) {
-			continuityFixer = new ContinuityFixer();
-		}
 		this.maxLoops = maxloops;
 		if (maxloops != 1) {
 			checkLoopingPossible(sources);
@@ -58,9 +52,6 @@ public class MultiMTSSource extends AbstractMTSSource {
 		}
 		MTSPacket tsPacket = currentSource.nextPacket();
 		if (tsPacket != null) {
-			if (fixContinuity) {
-				continuityFixer.fixContinuity(tsPacket);
-			}
 			return tsPacket;
 		} else {
 			nextSource();
@@ -108,9 +99,6 @@ public class MultiMTSSource extends AbstractMTSSource {
 				closeCurrentSource = false;
 			}
 		}
-		if (fixContinuity) {
-			continuityFixer.nextSource();
-		}
 		idx++;
 		if (idx >= sources.size()) {
 			currentLoop++;
@@ -141,7 +129,6 @@ public class MultiMTSSource extends AbstractMTSSource {
 
 	public static class MultiMTSSourceBuilder {
 		private List<MTSSource> sources = Lists.newArrayList();
-		boolean fixContinuity = false;
 		private int maxLoops = 1;
 
 		private MultiMTSSourceBuilder() {
@@ -167,11 +154,6 @@ public class MultiMTSSource extends AbstractMTSSource {
 			return this;
 		}
 
-		public MultiMTSSourceBuilder setFixContinuity(boolean fixContinuity) {
-			this.fixContinuity = fixContinuity;
-			return this;
-		}
-
 		public MultiMTSSourceBuilder loop() {
 			this.maxLoops = -1;
 			return this;
@@ -188,7 +170,7 @@ public class MultiMTSSource extends AbstractMTSSource {
 		}
 
 		public MultiMTSSource build() {
-			return new MultiMTSSource(fixContinuity, maxLoops, sources);
+			return new MultiMTSSource(maxLoops, sources);
 		}
 	}
 }

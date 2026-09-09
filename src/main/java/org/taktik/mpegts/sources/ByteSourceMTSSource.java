@@ -1,7 +1,6 @@
 package org.taktik.mpegts.sources;
 
 import java.io.InputStream;
-import java.nio.ByteBuffer;
 
 import com.google.common.base.Preconditions;
 import com.google.common.io.ByteSource;
@@ -13,6 +12,7 @@ public class ByteSourceMTSSource extends AbstractBlockingMTSSource implements Re
 	private ByteSource byteSource;
 
 	private InputStream stream;
+	private boolean endOfStream;
 
 
 	private ByteSourceMTSSource(ByteSource byteSource) {
@@ -21,28 +21,30 @@ public class ByteSourceMTSSource extends AbstractBlockingMTSSource implements Re
 
 	@Override
 	public void reset() throws Exception {
-		if (stream != null) {
-			try (InputStream ignored = stream){
-				//close
-			}
-		}
+		super.reset();
+		closeInternal();
 		stream = byteSource.openBufferedStream();
+		endOfStream = false;
 	}
 
 	@Override
 	protected MTSPacket nextPacketBlocking() throws Exception {
+		if (endOfStream) {
+			return null;
+		}
 		if (stream == null) {
 			stream = byteSource.openBufferedStream();
 		}
 
 		byte[] barray = new byte[Constants.MPEGTS_PACKET_SIZE];
 		if (stream.read(barray) != Constants.MPEGTS_PACKET_SIZE) {
-			stream.close();
-			return null;
+			endOfStream = true;
+			closeInternal();
+			return MTSPacket.endOfSource();
 		}
 
 		// Parse the packet
-		return new MTSPacket(ByteBuffer.wrap(barray));
+		return MTSPacket.of(barray);
 	}
 
 	@Override
@@ -51,6 +53,7 @@ public class ByteSourceMTSSource extends AbstractBlockingMTSSource implements Re
 			try (InputStream ignored = stream){
 				//close
 			}
+			stream = null;
 		}
 	}
 
@@ -58,7 +61,8 @@ public class ByteSourceMTSSource extends AbstractBlockingMTSSource implements Re
 		return new ByteSourceMTSSourceBuilder();
 	}
 
-	public static class ByteSourceMTSSourceBuilder {
+	public static class ByteSourceMTSSourceBuilder
+			implements MTSSourceBuilder<ByteSourceMTSSource, ByteSourceMTSSourceBuilder> {
 		private ByteSource byteSource;
 
 		private ByteSourceMTSSourceBuilder() {

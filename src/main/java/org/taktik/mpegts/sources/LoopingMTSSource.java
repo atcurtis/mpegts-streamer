@@ -5,15 +5,14 @@ import org.taktik.mpegts.MTSPacket;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 
-public class LoopingMTSSource extends AbstractMTSSource{
+public class LoopingMTSSource extends AbstractMTSSource {
 	private ResettableMTSSource source;
-	private boolean fixContinuity;
 	private Integer maxLoops;
 	private long currentLoop;
+	private boolean wasNextSource;
 
-	public LoopingMTSSource(ResettableMTSSource source, boolean fixContinuity, Integer maxLoops) {
+	public LoopingMTSSource(ResettableMTSSource source, Integer maxLoops) {
 		this.source = source;
-		this.fixContinuity = fixContinuity;
 		this.maxLoops = maxLoops;
 		currentLoop = 1;
 	}
@@ -25,8 +24,14 @@ public class LoopingMTSSource extends AbstractMTSSource{
 			currentLoop++;
 			if (maxLoops == null || (currentLoop <= maxLoops)) {
 				source.reset();
-				packet = source.nextPacket();
+				if (wasNextSource) {
+					packet = source.nextPacket();
+				} else {
+					packet = MTSPacket.endOfSource();
+				}
 			}
+		} else {
+			wasNextSource = MTSPacket.isEndOfSource(packet);
 		}
 		return packet;
 	}
@@ -40,9 +45,9 @@ public class LoopingMTSSource extends AbstractMTSSource{
 		return new LoopingMTSSourceBuilder();
 	}
 
-	public static class LoopingMTSSourceBuilder {
+	public static class LoopingMTSSourceBuilder
+			implements MTSSourceBuilder<LoopingMTSSource, LoopingMTSSourceBuilder> {
 		private ResettableMTSSource source;
-		private boolean fixContinuity;
 		private Integer maxLoops;
 
 		private LoopingMTSSourceBuilder(){}
@@ -50,16 +55,11 @@ public class LoopingMTSSource extends AbstractMTSSource{
 		public LoopingMTSSource build() {
 			checkNotNull(source);
 			checkArgument(maxLoops == null || maxLoops > 0);
-			return new LoopingMTSSource(source, fixContinuity, maxLoops);
+			return new LoopingMTSSource(source, maxLoops);
 		}
 
 		public LoopingMTSSourceBuilder setSource(ResettableMTSSource source) {
 			this.source = source;
-			return this;
-		}
-
-		public LoopingMTSSourceBuilder setFixContinuity(boolean fixContinuity) {
-			this.fixContinuity = fixContinuity;
 			return this;
 		}
 

@@ -2,34 +2,32 @@ package org.taktik.mpegts.sources;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Lists;
+import com.google.common.io.ByteSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.taktik.mpegts.EndOfSource;
 import org.taktik.mpegts.MTSPacket;
 
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.IntPredicate;
 
 public class ProgMTSSource extends AbstractMTSSource {
     static final Logger log = LoggerFactory.getLogger("progsource");
-    private List<Prog> sources;
-    private Prog currentSource;
-    private int idx;
-    private boolean fixContinuity;
+    private final List<Entry> program;
+    private int programIndex;
+    private MTSSource source;
+    private MTSPacket prevPacket;
 
-    private ContinuityFixer continuityFixer;
     private boolean closeCurrentSource;
 
-    protected ProgMTSSource(boolean fixContinuity, Collection<Prog> sources) {
-        Preconditions.checkArgument(sources.size() > 0, "Multisource must at least contain one source");
-        this.sources = Lists.newArrayList(sources);
-        this.fixContinuity = fixContinuity;
-        idx = 0;
-        currentSource = this.sources.get(0);
-        if (fixContinuity) {
-            continuityFixer = new ContinuityFixer();
-        }
-        this.closeCurrentSource = false;
+    private ProgMTSSource(Collection<Entry> program) throws Exception {
+        Preconditions.checkArgument(!program.isEmpty(), "Multisource must at least contain one source");
+        this.program = Lists.newArrayList(program);
     }
 
     private static void checkLoopingPossible(MTSSource source) {
@@ -40,66 +38,65 @@ public class ProgMTSSource extends AbstractMTSSource {
 
     @Override
     protected MTSPacket nextPacketInternal() throws Exception {
-        if (currentSource == null) {
-            return null;
-        }
-        MTSPacket tsPacket = currentSource.source().nextPacket();
-        if (tsPacket != null) {
-            if (fixContinuity) {
-                continuityFixer.fixContinuity(tsPacket);
+        for (;;) {
+            if (programIndex >= program.size()) {
+                source = null;
+                return null;
             }
-            return tsPacket;
-        } else {
-            nextSource();
-            return nextPacket();
+            if (source == null) {
+                Entry entry = program.get(programIndex);
+                source = entry.source();
+            }
+            MTSPacket tsPacket = source.nextPacket();
+            if (tsPacket != null) {
+                prevPacket = tsPacket;
+                return tsPacket;
+            } else {
+                if (source instanceof ResettableMTSSource resettableMTSSource) {
+                    resettableMTSSource.reset();
+                } else {
+                    source.close();
+                }
+                source = null;
+                nextSource();
+                if (prevPacket instanceof EndOfSource) {
+                    continue;
+                }
+                prevPacket = MTSPacket.endOfSource();
+                return prevPacket;
+            }
         }
     }
 
     @Override
     protected synchronized void closeInternal() throws Exception {
-        for (Prog source : sources) {
-            source.source().close();
-        }
-        if (closeCurrentSource && currentSource != null && !sources.contains(currentSource)) {
-            currentSource.source().close();
+        for (Entry source : program) {
+            source.source.close();
         }
     }
 
+    private int findMark(String mark) {
+        if (mark == null) {
+            return programIndex;
+        }
+        for (int i = 0; i < program.size(); i++) {
+            if (mark.equals(program.get(i).mark)) {
+                return i;
+            }
+        }
+        throw new IllegalStateException();
+    }
 
-    private synchronized void nextSource() {
-        if (closeCurrentSource) {
-            try {
-                currentSource.source().close();
-            } catch (Exception e) {
-                log.error("Error closing source", e);
-            } finally {
-                closeCurrentSource = false;
-            }
-        }
-        if (fixContinuity) {
-            continuityFixer.nextSource();
-        }
-        if (currentSource.testLoop()) {
-            final int oldIdx = idx;
-            idx = currentSource.loopTo();
-            for (int i = idx; i <= oldIdx; i++) {
-                try {
-                    ((ResettableMTSSource) sources.get(i).source()).reset();
-                } catch (Exception e) {
-                    log.warn("Error resetting source #{}", i, e);
-                }
-            }
-            currentSource = sources.get(idx);
+    private synchronized void nextSource() throws Exception {
+        int oldIndex = programIndex;
+        Entry entry = program.get(programIndex);
+        if (entry.testLoop()) {
+            programIndex = findMark(entry.jump);
         } else {
-            idx++;
-            if (idx < sources.size()) {
-                currentSource = sources.get(idx);
-            } else {
-                currentSource = null;
-            }
+            programIndex++;
         }
-        if (idx < sources.size()) {
-            log.info("Switched to source #{}", idx);
+        if (oldIndex != programIndex && programIndex < program.size()) {
+            log.info("Switched to source #{}", programIndex);
         }
     }
 
@@ -108,138 +105,135 @@ public class ProgMTSSource extends AbstractMTSSource {
     }
 
     public static class ProgMTSSourceBuilder {
-        private final List<MTSSource> sources = Lists.newArrayList();
-        private final List<String> marks = Lists.newArrayList();
-        private final List<String> dests = Lists.newArrayList();
-        private final List<IntPredicate> tests = Lists.newArrayList();
-        boolean fixContinuity = false;
-        private String nextMark = "start";
-        private final List<String> lastMark = Lists.newArrayList();
+        private final ArrayList<Entry> entries = new ArrayList<>();
+        private String nextMark = null;
 
         private ProgMTSSourceBuilder() {
         }
 
         public ProgMTSSourceBuilder mark(String name) {
-            if (name != null && marks.contains(name)) {
+            if (name == null || entries.stream().anyMatch(m -> name.equals(m.mark))) {
                 throw new IllegalArgumentException("Duplicate mark: " + name);
             }
             nextMark = name;
             return this;
         }
 
-        public ProgMTSSourceBuilder addSource(MTSSource source) {
-            sources.add(source);
-            marks.add(nextMark);
-            dests.add(null);
-            tests.add(null);
-            if (nextMark != null) {
-                lastMark.add(nextMark);
-            }
+        public ProgMTSSourceBuilder addSource(File file) throws IOException {
+            return addSource(file.getAbsolutePath(), MTSSources.from(file));
+        }
+
+        public ProgMTSSourceBuilder addSource(String name, ByteSource source) throws IOException {
+            return addSource(name, MTSSources.from(source));
+        }
+
+        public ProgMTSSourceBuilder addSource(String name, MTSSource source) {
+            entries.add(new Entry(name, nextMark, source));
             nextMark = null;
             return this;
         }
 
-        public ProgMTSSourceBuilder addSources(Collection<MTSSource> sources) {
-            sources.forEach(this::addSource);
-            return this;
+        public ProgMTSSourceBuilder jumpIf(IntPredicate test) {
+            return jumpIf(entries.getLast().jump, test);
         }
 
-        public ProgMTSSourceBuilder setFixContinuity(boolean fixContinuity) {
-            this.fixContinuity = fixContinuity;
-            return this;
-        }
-
-        public ProgMTSSourceBuilder loopIf(IntPredicate test) {
-            return loopIf(popLastMark(), test);
-        }
-
-        public ProgMTSSourceBuilder loopIf(String mark, IntPredicate test) {
-            if (mark == null || !marks.contains(mark)) {
-                throw new IllegalArgumentException("Mark not found: " + mark);
+        public ProgMTSSourceBuilder jumpIf(String mark, IntPredicate test) {
+            Entry last = entries.getLast();
+            if (last.mark != null && !last.mark.equals(mark)) {
+                throw new IllegalArgumentException(String.format("Cannot change mark from %s to %s", last.mark, mark));
             }
-            if (test == null) {
-                throw new IllegalArgumentException("null loop test");
+            if (test == null || last.test != null && !last.test.equals(test)) {
+                throw new IllegalArgumentException();
             }
-            dests.set(dests.size()-1, mark);
-            tests.set(tests.size()-1, test);
+            entries.set(entries.size() - 1, new Entry(last, mark, test));
             return this;
         }
 
         public ProgMTSSourceBuilder loop() {
-            return loopIf(popLastMark(), loop -> true);
+            return loop(null);
         }
 
         public ProgMTSSourceBuilder loop(String mark) {
-            return loopIf(mark, loop -> true);
+            return loopIf(mark, _ -> true);
         }
 
         public ProgMTSSourceBuilder loops(int count) {
-            return loops(popLastMark(), count);
+            return loops(null, count);
         }
 
         public ProgMTSSourceBuilder loops(String mark, int count) {
             return loopIf(mark, loop -> loop >= count);
         }
 
-        private String popLastMark() {
-            return lastMark.remove(lastMark.size() - 1);
+        public ProgMTSSourceBuilder loopIf(String mark, IntPredicate test) {
+            if (mark != null && entries.stream().noneMatch(e -> mark.equals(e.mark))) {
+                throw new IllegalArgumentException();
+            }
+            return jumpIf(mark, test);
         }
 
-        public ProgMTSSourceBuilder noLoop() {
-            dests.set(dests.size(), null);
-            tests.set(tests.size(), null);
+        public ProgMTSSourceBuilder buffer(int bufferSize) {
+            entries.getLast().buffer = bufferSize;
             return this;
         }
 
         public ProgMTSSource build() {
-            List<Prog> progList = Lists.newArrayList();
-
-            for (int index = 0; index < sources.size(); index++) {
-                int mark = -1;
-                if (tests.get(index) != null) {
-                    String name;
-                    mark = (name = dests.get(index)) != null ? marks.indexOf(name) : -1;
-                    if (mark < 0) {
-                        throw new IllegalStateException();
-                    }
-                    for (int i = mark; i <= index; i++) {
-                        checkLoopingPossible(sources.get(i));
-                    }
+            for (String mark : entries.stream().map(e -> e.jump).filter(Objects::nonNull).distinct().toList()) {
+                if (entries.stream().noneMatch(e -> mark.equals(e.mark))) {
+                    throw new IllegalArgumentException("Missing mark: " + mark);
                 }
-
-                progList.add(new Prog(sources.get(index), tests.get(index), mark));
             }
 
-            return new ProgMTSSource(fixContinuity, progList);
+            try {
+                return new ProgMTSSource(entries);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
         }
     }
 
-    private static class Prog {
+    private static class Entry {
+        private final String name;
+        private final String mark;
         private final MTSSource source;
-        private final IntPredicate loopTest;
-        private final int loopTo;
-        private int loopCount = 1;
+        private final String jump;
+        private final IntPredicate test;
+        private int count;
+        private int buffer;
 
-        private Prog(MTSSource source, IntPredicate loopTest, int loopTo) {
+        private Entry(String name, String mark, MTSSource source) {
+            this.name = name;
+            this.mark = mark;
             this.source = source;
-            this.loopTest = loopTest;
-            this.loopTo = loopTo;
+            this.jump = null;
+            this.test = null;
         }
 
-        MTSSource source() {
-            return source;
+        private Entry(Entry src, String jump, IntPredicate test) {
+            this.name = src.name;
+            this.mark = src.mark;
+            this.source = src.source;
+            this.jump = jump;
+            this.test = test;
+            this.count = 1;
+        }
+
+        MTSSource source() throws InterruptedException {
+            if (buffer > 0) {
+                return MTSBuffer.builder().source(source).limit(buffer).build().start();
+            } else {
+                return source;
+            }
         }
 
         boolean testLoop() {
-            if (loopTest != null && loopTest.test(loopCount++)) {
-                loopCount = 1;
-                return true;
+            if (test != null) {
+                if (test.test(count++)) {
+                    return true;
+                }
+                count = 1;
             }
             return false;
-        }
-
-        int loopTo() {
-            return loopTo;
         }
     }
 }
