@@ -8,7 +8,7 @@ public class FileInputStreamMTSSource extends InputStreamMTSSource implements Re
 
     private final File sourceFile;
 
-    protected FileInputStreamMTSSource(File source, InputStream inputStream) throws IOException {
+    protected FileInputStreamMTSSource(File source, InputStream inputStream) {
         super(inputStream);
         sourceFile = source;
     }

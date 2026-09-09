@@ -3,14 +3,12 @@ package org.taktik.mpegts.sources;
 import com.google.common.collect.Queues;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.taktik.mpegts.MTSMarkerPacket;
 import org.taktik.mpegts.MTSPacket;
 
 import java.util.Queue;
 
 public class InterruptableMTSSource extends AbstractMTSSource {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(InterruptableMTSSource.class);
     private final MTSSource source;
     private MTSPacket nextPacket;
     private MTSPacket nextSourcePacket;

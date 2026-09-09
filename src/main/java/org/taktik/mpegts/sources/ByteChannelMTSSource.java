@@ -18,9 +18,12 @@ public class ByteChannelMTSSource extends AbstractByteChannelMTSSource<ByteChann
 	public static class ByteChannelMTSSourceBuilder
 			implements MTSSourceBuilder<ByteChannelMTSSource, ByteChannelMTSSourceBuilder> {
 		private ByteChannel byteChannel;
-		private int bufferSize = 65536;
+		private int bufferSize;
 
-		private ByteChannelMTSSourceBuilder(){}
+		private ByteChannelMTSSourceBuilder() {
+			this
+					.setBufferSize(65536);
+		}
 
 		public ByteChannelMTSSourceBuilder setByteChannel(ByteChannel byteChannel) {
 			this.byteChannel = byteChannel;
