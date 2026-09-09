@@ -9,7 +9,7 @@ import org.taktik.mpegts.MTSPacket;
 
 public class ByteSourceMTSSource extends AbstractBlockingMTSSource implements ResettableMTSSource {
 
-	private ByteSource byteSource;
+	private final ByteSource byteSource;
 
 	private InputStream stream;
 	private boolean endOfStream;
@@ -49,10 +49,7 @@ public class ByteSourceMTSSource extends AbstractBlockingMTSSource implements Re
 
 	@Override
 	protected void closeInternal() throws Exception {
-		if (stream != null) {
-			try (InputStream ignored = stream){
-				//close
-			}
+		try (InputStream _ = stream){
 			stream = null;
 		}
 	}

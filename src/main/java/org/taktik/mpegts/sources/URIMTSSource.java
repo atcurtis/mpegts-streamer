@@ -18,7 +18,7 @@ public class URIMTSSource extends AbstractBlockingMTSSource implements Resettabl
     private static final Logger log = LoggerFactory.getLogger(URIMTSSource.class);
     private URLConnection connection;
     private InputStream inputStream;
-    private long contentLength = -1;
+    private final long contentLength;
     private long bytesRead;
     private final int bufferSize;
 

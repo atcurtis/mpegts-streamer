@@ -11,7 +11,7 @@ public class InputStreamMTSSource extends AbstractBlockingMTSSource {
 
 	protected InputStream inputStream;
 
-	protected InputStreamMTSSource(InputStream inputStream) throws IOException {
+	protected InputStreamMTSSource(InputStream inputStream) {
 		this.inputStream = inputStream;
 	}
 
@@ -32,7 +32,7 @@ public class InputStreamMTSSource extends AbstractBlockingMTSSource {
 
 	@Override
 	protected void closeInternal() throws IOException {
-		try (InputStream toClose = inputStream) {
+		try (InputStream _ = inputStream) {
 			inputStream = null;
 		}
 	}

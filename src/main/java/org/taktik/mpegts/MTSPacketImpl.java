@@ -18,8 +18,7 @@ public class MTSPacketImpl extends PacketSupport implements MTSPacket {
 	private AdaptationField adaptationField;
 	private ByteBuffer payload;
 
-	public static class AdaptationField implements MTSPacket.AdaptationField {
-		private MTSPacketImpl packet;
+	private class AdaptationField implements MTSPacket.AdaptationField {
 		private boolean discontinuityIndicator;		// Discontinuity indicator
 		private boolean randomAccessIndicator;		// Random Access indicator
 		private boolean elementaryStreamPriorityIndicator;	// Elementary stream priority indicator
@@ -34,7 +33,7 @@ public class MTSPacketImpl extends PacketSupport implements MTSPacket {
 		private byte[] privateData;					// Private data
 		private byte[] extension;					// Extension
 
-		public static class PCR implements MTSPacket.AdaptationField.PCR {
+		private static class PCR implements MTSPacket.AdaptationField.PCR {
 			private AdaptationField field;
 			public long base;						// 33 bits
 			public int extension;					// 9 bits
@@ -68,8 +67,7 @@ public class MTSPacketImpl extends PacketSupport implements MTSPacket {
 			}
 		}
 
-		public AdaptationField(MTSPacketImpl packet, boolean discontinuityIndicator, boolean randomAccessIndicator, boolean elementaryStreamPriorityIndicator, boolean pcrFlag, boolean opcrFlag, boolean splicingPointFlag, boolean transportPrivateDataFlag, boolean adaptationFieldExtensionFlag, PCR pcr, PCR opcr, byte spliceCountdown, byte[] privateData, byte[] extension) {
-			this.packet = packet;
+		public AdaptationField(boolean discontinuityIndicator, boolean randomAccessIndicator, boolean elementaryStreamPriorityIndicator, boolean pcrFlag, boolean opcrFlag, boolean splicingPointFlag, boolean transportPrivateDataFlag, boolean adaptationFieldExtensionFlag, PCR pcr, PCR opcr, byte spliceCountdown, byte[] privateData, byte[] extension) {
 			this.discontinuityIndicator = discontinuityIndicator;
 			this.randomAccessIndicator = randomAccessIndicator;
 			this.elementaryStreamPriorityIndicator = elementaryStreamPriorityIndicator;
@@ -101,7 +99,7 @@ public class MTSPacketImpl extends PacketSupport implements MTSPacket {
 		}
 
 		private void markDirty() {
-			packet.markDirty();
+			MTSPacketImpl.this.markDirty();
 		}
 
 		public boolean isRandomAccessIndicator() {
@@ -484,7 +482,7 @@ public class MTSPacketImpl extends PacketSupport implements MTSPacket {
 				// Skip remaining bytes
 				NIOUtils.skip(buffer, remainingBytes);
 
-				adaptationField = new MTSPacketImpl.AdaptationField(this, discontinuityIndicator, randomAccessIndicator, elementaryStreamPriorityIndicator, pcrFlag, opcrFlag, splicingPointFlag, transportPrivateDataFlag, adaptationFieldExtensionFlag, pcr, opcr, spliceCountdown, privateData, extension);
+				adaptationField = new MTSPacketImpl.AdaptationField(discontinuityIndicator, randomAccessIndicator, elementaryStreamPriorityIndicator, pcrFlag, opcrFlag, splicingPointFlag, transportPrivateDataFlag, adaptationFieldExtensionFlag, pcr, opcr, spliceCountdown, privateData, extension);
 			}
 		}
 

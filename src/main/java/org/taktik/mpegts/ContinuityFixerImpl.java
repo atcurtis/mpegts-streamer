@@ -60,7 +60,7 @@ public class ContinuityFixerImpl implements ContinuityFixer {
 	/**
 	 * Signals the {@link ContinuityFixer} that the following
 	 * packet will be from another source.
-	 *
+	 * <p/>
 	 * Call this method after the last packet of the current source and before the first packet of the next source.
 	 */
 	public void nextSource() {
@@ -102,7 +102,7 @@ public class ContinuityFixerImpl implements ContinuityFixer {
 
 	/**
 	 * Fix the continuity of the packet.
-	 *
+	 * <p/>
 	 * Call this method for each source packet, in order.
 	 *
 	 * @param tsPacket The packet to fix.

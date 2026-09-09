@@ -85,6 +85,8 @@ public class InterruptableMTSSource extends AbstractMTSSource {
                     intermission.close();
                     intermission = null;
                     wantCancel = false;
+                } else {
+                    isCancelled = true;
                 }
                 if (!MTSPacket.isEndOfSource(packet)) {
                     nextPacket = MTSPacket.endOfSource();

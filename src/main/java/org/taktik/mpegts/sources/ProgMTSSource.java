@@ -23,17 +23,9 @@ public class ProgMTSSource extends AbstractMTSSource {
     private MTSSource source;
     private MTSPacket prevPacket;
 
-    private boolean closeCurrentSource;
-
-    private ProgMTSSource(Collection<Entry> program) throws Exception {
+    private ProgMTSSource(Collection<Entry> program) {
         Preconditions.checkArgument(!program.isEmpty(), "Multisource must at least contain one source");
         this.program = Lists.newArrayList(program);
-    }
-
-    private static void checkLoopingPossible(MTSSource source) {
-        if (!(source instanceof ResettableMTSSource)) {
-            throw new IllegalStateException("Sources must be resettable for looping");
-        }
     }
 
     @Override
@@ -87,7 +79,7 @@ public class ProgMTSSource extends AbstractMTSSource {
         throw new IllegalStateException();
     }
 
-    private synchronized void nextSource() throws Exception {
+    private synchronized void nextSource() {
         int oldIndex = programIndex;
         Entry entry = program.get(programIndex);
         if (entry.testLoop()) {

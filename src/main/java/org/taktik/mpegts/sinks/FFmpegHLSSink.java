@@ -91,14 +91,26 @@ public class FFmpegHLSSink implements MTSSink {
     }
 
     public static class FFmpegHLSSinkBuilder {
-        private int pipeSize = 188 * 10;
-        private String outputDir = System.getProperty("os.name").toLowerCase().contains("linux")
-                ? "/dev/shm/hls_live/" : "/tmp/hls_live/";
-        private String playlistFormat = "out_%v.m3u8";
-        private String masterPlaylistFormat = "master.m3u8";
-        private String segmentFormat = "out_%v_%04d.ts";
-        private int hlsListSize = 5;
-        private int hlsSize = 2;
+        private int pipeSize;
+        private String outputDir;
+        private String playlistFormat;
+        private String masterPlaylistFormat;
+        private String segmentFormat;
+        private int hlsListSize;
+        private int hlsSize;
+
+
+        protected FFmpegHLSSinkBuilder() {
+            this /* defaults */
+                    .pipeSize(1880)
+                    .outputDir(System.getProperty("os.name").toLowerCase().contains("linux")
+                            ? "/dev/shm/hls_live/" : "/tmp/hls_live/")
+                    .playlistFormat("out_%v.m3u8")
+                    .masterPlaylistFormat("master.m3u8")
+                    .segmentFormat("out_%v_%04d.ts")
+                    .hlsListSize(5)
+                    .hlsSize(2);
+        }
 
 
         public FFmpegHLSSinkBuilder pipeSize(int pipeSize) {
@@ -154,7 +166,7 @@ public class FFmpegHLSSink implements MTSSink {
             CompletableFuture<Void> startupComplete = new CompletableFuture<>();
 
             Thread thd = Thread.ofPlatform().name("ffmpeg")
-                    .uncaughtExceptionHandler((Thread t, Throwable e) -> {
+                    .uncaughtExceptionHandler((Thread _, Throwable e) -> {
                         if (!startupComplete.completeExceptionally(e)) {
                             LOG.error("uncaught exception", e);
                         } else {
@@ -335,7 +347,7 @@ public class FFmpegHLSSink implements MTSSink {
                     @Override
                     public String toString() {
                         return String
-                                .join(",", new Iterable<CharSequence>() {
+                                .join(",", new Iterable<>() {
                                     @Override
                                     @Nonnull
                                     public Iterator<CharSequence> iterator() {

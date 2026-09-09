@@ -16,7 +16,7 @@ import java.util.concurrent.CopyOnWriteArraySet;
 public class LogCallbackToSlf4j extends FFmpegLogCallback {
     private static final Logger LOG = LoggerFactory.getLogger(LogCallbackToSlf4j.class);
 
-    static final LogCallbackToSlf4j instance = (LogCallbackToSlf4j) (new LogCallbackToSlf4j().retainReference());
+    static final LogCallbackToSlf4j instance = new LogCallbackToSlf4j().retainReference();
 
     public static LogCallbackToSlf4j getInstance() {
         return instance;
@@ -26,8 +26,8 @@ public class LogCallbackToSlf4j extends FFmpegLogCallback {
         avutil.setLogCallback(getInstance());
     }
 
-    private ConcurrentMap<String, Logger> loggers = new ConcurrentHashMap<>();
-    private Set<EventListener> listeners = new CopyOnWriteArraySet<>();
+    private final ConcurrentMap<String, Logger> loggers = new ConcurrentHashMap<>();
+    private final Set<EventListener> listeners = new CopyOnWriteArraySet<>();
 
     @Override
     public void call(int level, BytePointer msg) {
