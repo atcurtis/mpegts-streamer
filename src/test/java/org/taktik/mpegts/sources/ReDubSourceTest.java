@@ -698,6 +698,44 @@ public class ReDubSourceTest {
 				audioPids(out, 1).get(0), offset);
 	}
 
+	/**
+	 * Two video programmes whose PCRs start and end apart, as in a real multi-programme file: programme
+	 * 1's run from frame 1 to 19, programme 2's from frame 0 to 16. Looped 40 times under one audio
+	 * programme. The programmes share one elapsed-time line, so each copy of the audio keeps its
+	 * distance from its own programme's PCR, loop after loop: it doesn't drift.
+	 */
+	@Test
+	public void multiProgrammeVideoLoopKeepsEachCopyNearItsPcr() throws Exception {
+		int loops = 40;
+		MTSSource video = looped(ReDubStreams.videoSpans(20, new int[] {1, 0}, new int[] {19, 16}), loops);
+		List<MTSPacket> out = drain(video, ReDubStreams.audio(1, 20 * loops + 100, AUDIO_PCR));
+		List<Integer> audio = audioPids(out, 2);
+		for (int r = 0; r < 2; r++) {
+			int pcrPid = ReDubStreams.videoPid(r);
+			int pid = audio.get(r);
+			Long pcr = null;
+			long least = Long.MAX_VALUE;
+			long most = Long.MIN_VALUE;
+			int checked = 0;
+			for (MTSPacket p : out) {
+				if (p.getPid() == pcrPid && TestPackets.readPcr(p) != null) {
+					pcr = TestPackets.readPcr(p);
+				} else if (p.getPid() == pid && TestPackets.readPts(p) != null && pcr != null) {
+					long lead = TestPackets.readPts(p) * 300 - pcr;
+					least = Math.min(least, lead);
+					most = Math.max(most, lead);
+					checked++;
+				}
+			}
+			assertTrue(checked > 4 * loops, "programme " + r + ": " + checked + " PES checked");
+			// The lead varies by about one audio PES and one frame over a loop; a drift of even one frame a
+			// loop would add 1.6 s over 40.
+			long bound = ReDubStreams.audioTime(1) + 2 * ReDubStreams.FRAME;
+			assertTrue(most - least <= bound, "programme " + r + ": audio PTS - PCR from " + least / 27_000
+					+ " to " + most / 27_000 + " ms");
+		}
+	}
+
 	@Test
 	public void audioJumpIsAbsorbed() throws Exception {
 		List<MTSPacket> out = drain(ReDubStreams.video(1, 100), looped(ReDubStreams.audio(1, 20, AUDIO_PCR), 2));

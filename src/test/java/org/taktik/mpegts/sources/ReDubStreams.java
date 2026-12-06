@@ -96,6 +96,27 @@ final class ReDubStreams {
 	}
 
 	/**
+	 * As {@link #video(int, int)} (no {@link #OTHER_PID}), with {@code first.length} programmes, but
+	 * programme <i>i</i> only sends frames {@code first[i]} to {@code last[i]}: before and after them
+	 * it sends nothing, so its first and last PCRs are its own.
+	 */
+	static ResettableMTSSource videoSpans(int frames, int[] first, int[] last) {
+		int programmes = first.length;
+		return new Generated(psi(programmes), programmes, frames, (g, f) -> {
+			List<MTSPacket> out = new ArrayList<>();
+			long pcr = f * FRAME;
+			long pts = pcr / 300 + LEAD;
+			for (int i = 0; i < programmes; i++) {
+				if (f >= first[i] && f <= last[i]) {
+					out.add(g.cc(TestPackets.pcrWithPes(videoPid(i), pcr, pts, null)));
+					out.add(g.cc(TestPackets.pes(audioPid(i), pts, null)));
+				}
+			}
+			return out;
+		});
+	}
+
+	/**
 	 * PAT and PMTs; then per frame <i>f</i>, per programme: a PCR of {@code firstPcr27} + <i>f</i>·40 ms
 	 * with a video PES (PTS = PCR/300 + 0.7 s), then each audio PES now due. Audio PES <i>k</i> is
 	 * {@link #ADTS_FRAMES} ADTS frames, PTS ({@code firstPcr27} + {@link #audioTime}(k))/300 + 0.7 s,

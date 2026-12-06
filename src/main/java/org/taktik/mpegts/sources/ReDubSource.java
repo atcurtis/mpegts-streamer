@@ -86,8 +86,15 @@ public class ReDubSource implements MTSSource {
 	private boolean pendingSourceStart;
 	/** Video clocks whose next PCR is a jump: a source start was read since their last PCR. */
 	private Set<ReDubClock> videoFlagged;
-	/** Clocks of video programmes with audio, waiting for their first PCR after a source start: audio waits too. */
+	/** Clocks of video programmes with audio, waiting for their first PCR after a jump: audio waits too. */
 	private Set<ReDubClock> videoAwaiting;
+	/**
+	 * Video clocks expected to re-base in the jump under way, onto the line a clock of the same input
+	 * re-based first: their next PCR, if a jump, maps to the elapsed time current when it comes.
+	 */
+	private Set<ReDubClock> videoFollowing;
+	/** Video clocks re-based in the jump under way (or the last one). */
+	private Set<ReDubClock> videoRebased;
 	/** Audio clocks re-based at a source start, whose next PCR is not a jump of its own. */
 	private Set<ReDubClock> audioFlagged;
 	/**
@@ -130,6 +137,8 @@ public class ReDubSource implements MTSSource {
 		pendingSourceStart = false;
 		videoFlagged = new HashSet<>();
 		videoAwaiting = new HashSet<>();
+		videoFollowing = new HashSet<>();
+		videoRebased = new HashSet<>();
 		audioFlagged = new HashSet<>();
 		rebasing = new HashMap<>();
 		audioEnds = new HashMap<>();
@@ -224,6 +233,7 @@ public class ReDubSource implements MTSSource {
 			gone.removeAll(video.programmeClocks());
 			videoAwaiting.removeAll(gone);
 			videoFlagged.removeAll(gone);
+			videoFollowing.removeAll(gone);
 		}
 		// What becomes of the packet is decided by the tables as of this packet: a PMT applies from itself on.
 		if (video.tablesKnown()) {
@@ -231,38 +241,31 @@ public class ReDubSource implements MTSSource {
 		}
 		entry.used = video.usedPids();
 		if (packet.isSourceStart()) {
-			// Every clock's next PCR is a jump; audio waits for those of the programmes it goes to.
+			// Every clock's next PCR is a jump: the first to come re-bases the input's line.
 			videoFlagged.addAll(video.clocks.values());
-			if (ready) {
-				for (int r = 0; r < video.programmes.size(); r++) {
-					ReDubClock clock = video.programmeClock(r);
-					if (clock != null && clock.anchored() && audioPartner(r) >= 0) {
-						videoAwaiting.add(clock);
-					}
-				}
-			}
+			openJump(null);
 		}
 		Long pcr = pcr(packet);
 		if (pcr != null) {
 			ReDubClock clock = video.clock(pid);
 			boolean flagged = videoFlagged.remove(clock) | packet.isSourceStart() | discontinuity(packet);
-			long latest = clock.latestElapsed();
+			// Where the input's line is, before this PCR moves it.
+			long carryOn = videoCarryOn();
+			long elapsed = videoElapsed();
 			switch (clock.observe(pcr, flagged)) {
 				case FIRST -> {
 					if (ready) {
 						// A new clock after the start (a programme's PCR moved, or a new programme): a new
-						// timebase, carrying on as at a jump.
-						clock.anchor(pcr, videoCarryOn());
+						// timebase, re-based as at a jump.
+						rebase(clock, pcr, true, carryOn, elapsed);
 						entry.jump = true;
 					} else {
-						clock.anchor(pcr, videoElapsed());
+						clock.anchor(pcr, elapsed);
 					}
 				}
-				case CONTINUES -> {
-				}
+				case CONTINUES -> videoFollowing.remove(clock); // not part of the jump
 				case JUMP -> {
-					// Elapsed time carries on one PCR interval after the last PCR.
-					clock.anchor(pcr, latest + Math.max(1, clock.lastInterval()));
+					rebase(clock, pcr, false, carryOn, elapsed);
 					entry.jump = true;
 				}
 			}
@@ -288,6 +291,45 @@ public class ReDubSource implements MTSSource {
 			}
 		}
 		return entry;
+	}
+
+	/**
+	 * Re-bases a video clock whose PCR jumped, or a new one, so that the input's programmes stay on one
+	 * elapsed-time line. The first of the input's clocks to re-base carries the line on one PCR interval
+	 * after its latest PCR ({@code carryOn}); the others, as they follow, join it where it then is
+	 * ({@code elapsed}), as at the start.
+	 */
+	private void rebase(ReDubClock clock, long pcr, boolean isNew, long carryOn, long elapsed) {
+		if (!videoRebased.isEmpty() && (isNew || videoFollowing.remove(clock))) {
+			clock.anchor(pcr, elapsed);
+		} else {
+			openJump(clock);
+			clock.anchor(pcr, carryOn);
+		}
+		videoRebased.add(clock);
+	}
+
+	/**
+	 * A jump starts on the video input, at a source start ({@code opener} null) or at {@code opener}'s
+	 * PCR: every other anchored programme clock is to follow, and audio waits for those of the
+	 * programmes it goes to.
+	 */
+	private void openJump(ReDubClock opener) {
+		videoRebased.clear();
+		videoFollowing.clear();
+		if (video.programmes == null) {
+			return;
+		}
+		for (int r = 0; r < video.programmes.size(); r++) {
+			ReDubClock clock = video.programmeClock(r);
+			if (clock == null || clock == opener || !clock.anchored()) {
+				continue;
+			}
+			videoFollowing.add(clock);
+			if (ready && audioPartner(r) >= 0) {
+				videoAwaiting.add(clock);
+			}
+		}
 	}
 
 	/** One PCR interval after the latest PCR of any video clock, or 0. */
