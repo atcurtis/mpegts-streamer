@@ -1,7 +1,7 @@
 # Pure-Java live HLS sink
 
 Date: 2026-12-06
-Status: awaiting approval
+Status: approved 2026-12-06
 
 ## Why
 
@@ -96,6 +96,9 @@ re-muxing and no external process.
   the first key frame at or after this long since the segment started.
 - **`playlistSize(int)`**: segments listed in each media playlist, default 5.
   Must be at least 3.
+- **`retainedSegments(int)`**: how many segments are kept on disk after they leave
+  the playlist, for players still fetching from an older playlist. Default: the
+  same as `playlistSize`. 0 deletes a segment as soon as it leaves the playlist.
 - **`variant(int programNumber, long bandwidthBps, int width, int height)`**:
   one per program to publish, in the order they appear in the master playlist.
   - The variant index `%v` in file names is the position in this order, from 0.
@@ -196,7 +199,7 @@ re-muxing and no external process.
   - The master playlist is written once (see Finding programs and PIDs).
   - A media playlist is rewritten each time its variant completes a segment.
 - **Deleting:** a segment is deleted once it has left its playlist and a further
-  `playlistSize` segments have been completed. Players that loaded an older
+  `retainedSegments` segments have been completed. Players that loaded an older
   playlist can still fetch it.
 - **I/O errors** are logged and do not stop the streamer. The affected segment is
   abandoned and its sequence number is not reused. The variant restarts at its next
@@ -298,7 +301,8 @@ X-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000
   - Playlist contents: sequence numbers, window size, `#EXTINF`,
     `DISCONTINUITY-SEQUENCE`, `PROGRAM-DATE-TIME`, `ENDLIST` on close.
   - Playlists are replaced atomically and never list an unfinished segment.
-  - Old segments are deleted only after the extra `playlistSize` delay.
+  - Old segments are deleted only after `retainedSegments` more segments, and
+    `retainedSegments(0)` deletes them as soon as they leave the playlist.
   - Cue selection per subtitle segment, including cues spanning a boundary and
     late cues.
   - A subtitle segment is written only after `subtitleDelay` has passed, and a cue
@@ -318,6 +322,18 @@ X-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000
 - **Manual:** the user plays `master.m3u8` from the two-program asset through
   their web server in VLC or a browser player. Browser players can't play the
   MPEG-2/MP2 test file.
+
+## Follow-ups (not in this work)
+
+These `wip` branch features are to be imported later, each as its own piece of work:
+
+- An HLS source built on FFmpeg (`HLSMTSSource`), including reading remote HLS
+  video content.
+- The other playout sources (`URIMTSSource`, `InterruptableMTSSource`,
+  `StrainReliefMTSSource`, `PlaceHolderMTSSource`, `MTSBuffer`).
+
+Nothing in this design should make those harder. In particular, the sink depends
+only on `MTSSink` and the packets it receives, not on how sources are built.
 
 ## Left to the builder
 
