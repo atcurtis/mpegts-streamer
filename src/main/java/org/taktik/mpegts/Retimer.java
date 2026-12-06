@@ -99,6 +99,8 @@ final class Retimer {
 	private long lastScheduledTicks;
 	/** The reason for the discontinuity not yet followed by an anchoring, or null. */
 	private String pendingReason;
+	/** Whether a look-ahead too short to find a stream has been warned about; later ones are logged at debug. */
+	private boolean warnedShortLookAhead;
 	/** {@link #lastScheduledTicks} at that discontinuity: where the pause began. */
 	private long pausedFromTicks;
 	private static final long NONE = Long.MIN_VALUE;
@@ -367,16 +369,21 @@ final class Retimer {
 		}
 		noteEarliest(own, packet);
 		Map<Clock, List<MTSPacket>> beforeFirstPcr = new HashMap<>();
+		int examined = 0;
+		boolean ranOut = true;
 		for (MTSPacket next : upcoming) {
 			if (next.isSourceStart()) {
+				ranOut = false;
 				break; // the next splice: another anchoring
 			}
+			examined++;
 			Clock nextClock = clocksByPid[next.getPid()];
 			if (nextClock == null || nextClock.offset != null) {
 				continue;
 			}
 			Long pcr = pcrOf(next, nextClock);
 			if (pcr != null && pcr - own.firstPcr > LOOK_AHEAD_TICKS && nextClock == clock) {
+				ranOut = false;
 				break; // far enough
 			}
 			AnchorPlan plan = plans.get(nextClock);
@@ -421,6 +428,9 @@ final class Retimer {
 				long lead = earliest == null ? 0 : Math.max(earliest - plan.firstPcr, -LOOK_AHEAD_TICKS);
 				long needed = mustFollow - lead;
 				plan.anchor = Math.max(plan.anchor, needed);
+				if (earliest == null && ranOut && latestSentByPid[pid] != NONE) {
+					warnShortLookAhead(pid, examined);
+				}
 				if (earliest == null || latestSentByPid[pid] == NONE) {
 					plan.gapUnknown = true; // a guess, or a stream with nothing to continue from
 				} else {
@@ -429,6 +439,21 @@ final class Retimer {
 			}
 		}
 		return plans;
+	}
+
+	/**
+	 * A stream that was playing wasn't found before the look-ahead ran out: it is assumed to start at
+	 * its PCR, which leaves a gap if it really starts later.
+	 */
+	private void warnShortLookAhead(int pid, int examined) {
+		String message = "At a splice, the {} packet(s) looked ahead at ran out before PID {}'s first timestamp; "
+				+ "assuming it starts at its PCR, which may leave a gap. A larger Streamer buffer looks further ahead.";
+		if (warnedShortLookAhead) {
+			log.debug(message, examined, pid);
+		} else {
+			warnedShortLookAhead = true;
+			log.warn(message, examined, pid);
+		}
 	}
 
 	private static Long pcrOf(MTSPacket packet, Clock clock) {

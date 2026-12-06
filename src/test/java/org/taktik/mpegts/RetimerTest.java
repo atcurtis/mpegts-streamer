@@ -331,6 +331,50 @@ public class RetimerTest {
 		assertEquals(latestSent / 300 + 1, readPts(firstFrame), "the first new frame directly follows the last");
 	}
 
+	private List<String> warnings() {
+		return logged.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+				.map(ILoggingEvent::getFormattedMessage).toList();
+	}
+
+	/** Video and audio at 1 s, then a splice whose look-ahead holds only the new source's first frame. */
+	private void spliceWithShortLookAhead(long sourcePcr) {
+		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
+		only(retimer.process(pes(257, 90_000, null), 0));
+		MTSPacket splice = pcr(256, sourcePcr);
+		splice.setSourceStart(true);
+		only(retimer.process(splice, 10, List.of(pes(256, sourcePcr / 300 + 45_000, null))));
+	}
+
+	@Test
+	public void lookAheadThatRunsOutBeforeAStreamIsFoundWarns() {
+		spliceWithShortLookAhead(90_000_000);
+		List<String> warnings = warnings();
+		assertEquals(1, warnings.size(), warnings.toString());
+		assertTrue(warnings.get(0).contains("PID 257"), warnings.get(0));
+		assertTrue(warnings.get(0).contains("1 packet"), warnings.get(0));
+	}
+
+	@Test
+	public void lookAheadRunningOutWarnsOnlyOnce() {
+		spliceWithShortLookAhead(90_000_000);
+		MTSPacket splice = pcr(256, 180_000_000);
+		splice.setSourceStart(true);
+		only(retimer.process(splice, 20, List.of(pes(256, 180_000_000 / 300 + 45_000, null))));
+		assertEquals(1, warnings().size(), warnings().toString());
+	}
+
+	@Test
+	public void streamMissingFromAWholeSecondOfLookAheadDoesNotWarn() {
+		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
+		only(retimer.process(pes(257, 90_000, null), 0));
+		MTSPacket splice = pcr(256, 90_000_000);
+		splice.setSourceStart(true);
+		List<MTSPacket> ahead = List.of(pes(256, 90_000_000 / 300 + 45_000, null),
+				pcr(256, 90_000_000 + SECOND + FORTY_MS), pes(257, 90_000_000 / 300 + 99_000, null));
+		only(retimer.process(splice, 10, ahead));
+		assertEquals(List.of(), warnings(), "the look-ahead covered the whole second the Retimer searches");
+	}
+
 	@Test
 	public void newProgramsAfterSpliceShareAnchor() {
 		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
