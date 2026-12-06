@@ -112,7 +112,7 @@ public class StreamerTimingTest {
 		return new TestSource(ProgMTSSource.builder()
 				.addSource(MTSSources.from(sample()))
 				.addSource(MTSSources.from(sample()))
-				.setFixContinuity(false)
+				.setFixContinuity(true)
 				.build(), i -> false, false);
 	}
 

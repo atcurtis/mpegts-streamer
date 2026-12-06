@@ -290,8 +290,9 @@ public class MTSPacket extends PacketSupport {
 			if (remaining < 0) {
 				throw new IllegalStateException("Adaptation field too big!");
 			}
+			// Stuffing bytes are 0xFF (ISO/IEC 13818-1, 2.4.3.5).
 			while (remaining-- > 0) {
-				buffer.put((byte)0);
+				buffer.put((byte) 0xFF);
 			}
 		}
 	}
