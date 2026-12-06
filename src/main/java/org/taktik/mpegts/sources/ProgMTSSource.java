@@ -19,6 +19,8 @@ public class ProgMTSSource extends AbstractMTSSource {
 
     private ContinuityFixer continuityFixer;
     private boolean closeCurrentSource;
+    // The next packet returned is the first of a source.
+    private boolean atSourceStart = true;
 
     protected ProgMTSSource(boolean fixContinuity, Collection<Prog> sources) {
         Preconditions.checkArgument(sources.size() > 0, "Multisource must at least contain one source");
@@ -45,6 +47,10 @@ public class ProgMTSSource extends AbstractMTSSource {
         }
         MTSPacket tsPacket = currentSource.source().nextPacket();
         if (tsPacket != null) {
+            if (atSourceStart) {
+                tsPacket.setSourceStart(true);
+                atSourceStart = false;
+            }
             if (fixContinuity) {
                 continuityFixer.fixContinuity(tsPacket);
             }
@@ -67,6 +73,7 @@ public class ProgMTSSource extends AbstractMTSSource {
 
 
     private synchronized void nextSource() {
+        atSourceStart = true;
         if (closeCurrentSource) {
             try {
                 currentSource.source().close();

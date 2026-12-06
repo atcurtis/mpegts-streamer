@@ -17,6 +17,7 @@ public class MTSPacket extends PacketSupport {
 
 	private AdaptationField adaptationField;
 	private ByteBuffer payload;
+	private boolean sourceStart;				// First packet of a new source (in memory only, never written)
 
 	public static class AdaptationField {
 		private MTSPacket packet;
@@ -594,6 +595,18 @@ public class MTSPacket extends PacketSupport {
 	public void setAdaptationField(AdaptationField adaptationField) {
 		this.adaptationField = adaptationField;
 		markDirty();
+	}
+
+	/**
+	 * Returns true if this is the first packet of a new source in a spliced stream.
+	 * The flag is held in memory only and is never written to the stream.
+	 */
+	public boolean isSourceStart() {
+		return sourceStart;
+	}
+
+	public void setSourceStart(boolean sourceStart) {
+		this.sourceStart = sourceStart;
 	}
 
 	public ByteBuffer getPayload() {

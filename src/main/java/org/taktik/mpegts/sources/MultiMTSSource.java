@@ -20,6 +20,8 @@ public class MultiMTSSource extends AbstractMTSSource {
 	private int maxLoops;
 	private int currentLoop;
 	private boolean closeCurrentSource;
+	// The next packet returned is the first of a source.
+	private boolean atSourceStart = true;
 
 	protected MultiMTSSource(boolean fixContinuity, int maxloops, Collection<MTSSource> sources) {
 		Preconditions.checkArgument(sources.size() > 0, "Multisource must at least contain one source");
@@ -58,6 +60,10 @@ public class MultiMTSSource extends AbstractMTSSource {
 		}
 		MTSPacket tsPacket = currentSource.nextPacket();
 		if (tsPacket != null) {
+			if (atSourceStart) {
+				tsPacket.setSourceStart(true);
+				atSourceStart = false;
+			}
 			if (fixContinuity) {
 				continuityFixer.fixContinuity(tsPacket);
 			}
@@ -99,6 +105,7 @@ public class MultiMTSSource extends AbstractMTSSource {
 
 
 	private synchronized void nextSource() {
+		atSourceStart = true;
 		if (closeCurrentSource) {
 			try {
 				currentSource.close();
