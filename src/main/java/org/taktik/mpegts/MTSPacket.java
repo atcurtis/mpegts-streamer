@@ -339,7 +339,7 @@ public class MTSPacket extends PacketSupport {
 		if (transportPriority) {
 			secondAndThirdBytes |= 0x2000;
 		}
-		secondAndThirdBytes |= (pid & 0x1fff);
+		secondAndThirdBytes |= (pid & Constants.PID_MASK);
 
 		buffer.putShort((short) secondAndThirdBytes);
 
@@ -393,7 +393,7 @@ public class MTSPacket extends PacketSupport {
 		boolean transportPriority = (secondAndThirdBytes & 0x2000) != 0;
 
 		// Packet Identifier (PID)
-		int pid = secondAndThirdBytes & 0x1fff;
+		int pid = secondAndThirdBytes & Constants.PID_MASK;
 
 		// Fourth byte
 		int fourthByte = buffer.get() & 0xff;

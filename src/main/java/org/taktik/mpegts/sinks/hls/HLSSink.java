@@ -20,6 +20,7 @@ import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.taktik.mpegts.Constants;
 import org.taktik.mpegts.IntArrays;
 import org.taktik.mpegts.MTSPacket;
 import org.taktik.mpegts.PATSection;
@@ -41,7 +42,6 @@ public final class HLSSink implements MTSSink {
 	private static final Set<Integer> VIDEO_STREAM_TYPES = Set.of(0x01, 0x02, 0x10, 0x1B, 0x24, 0x42, 0xEA);
 	private static final Pattern OWN_FILES = Pattern.compile(
 			"master\\.m3u8|out_\\d+\\.m3u8|out_\\d+_\\d+\\.ts|subs\\.m3u8|subs_\\d+\\.vtt|(master|out_\\d+|subs)\\.m3u8\\.tmp");
-	private static final int NULL_PID = 0x1fff;
 
 	/** One variant as declared on the builder. */
 	private record Variant(int programNumber, long bandwidth, int width, int height, String codecs) {
@@ -68,7 +68,7 @@ public final class HLSSink implements MTSSink {
 	private List<VariantSegmenter> segmenters;
 	/** PMT PID to variant index, from the latest PAT. */
 	/** Indexed by PID: the variant whose PMT is on that PID in the latest PAT, or -1. */
-	private final int[] variantByPmtPid = IntArrays.filled(0x2000, -1);
+	private final int[] variantByPmtPid = IntArrays.filled(Constants.PID_COUNT, -1);
 	private final SectionAssembler pmtSections = new SectionAssembler();
 	/** Indices of the variants whose program the latest PAT lists. */
 	private final BitSet present = new BitSet();
@@ -243,7 +243,7 @@ public final class HLSSink implements MTSSink {
 		int videoPid = -1;
 		BitSet pids = new BitSet();
 		pids.set(pmtPid);
-		if (pmt.getPcrPid() != NULL_PID) {
+		if (pmt.getPcrPid() != Constants.NULL_PID) {
 			pids.set(pmt.getPcrPid());
 		}
 		for (PMTSection.PMTStream stream : pmt.getStreams()) {

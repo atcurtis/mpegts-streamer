@@ -2,6 +2,7 @@ package org.taktik.mpegts.sources;
 
 import java.util.Arrays;
 
+import org.taktik.mpegts.Constants;
 import org.taktik.mpegts.IntArrays;
 import org.taktik.mpegts.MTSPacket;
 
@@ -19,12 +20,11 @@ import org.taktik.mpegts.MTSPacket;
 public class ContinuityFixer {
 	// Only continuity counters are kept, never packets: packets are rewritten in place downstream.
 	// Each is indexed by PID; NONE marks a PID not seen.
-	private static final int PID_COUNT = 0x2000;
 	private static final int NONE = -1;
-	private final int[] lastCountersOfCurrentSource = IntArrays.filled(PID_COUNT, NONE);
-	private final int[] lastCountersOfPreviousSource = IntArrays.filled(PID_COUNT, NONE);
+	private final int[] lastCountersOfCurrentSource = IntArrays.filled(Constants.PID_COUNT, NONE);
+	private final int[] lastCountersOfPreviousSource = IntArrays.filled(Constants.PID_COUNT, NONE);
 	/** The amount added to each PID's counters in the current source; NONE until its first packet. */
-	private final int[] continuityFixes = IntArrays.filled(PID_COUNT, NONE);
+	private final int[] continuityFixes = IntArrays.filled(Constants.PID_COUNT, NONE);
 	private boolean firstSource = true;
 
 	/**
@@ -34,7 +34,7 @@ public class ContinuityFixer {
 	 * Call this method after the last packet of the current source and before the first packet of the next source.
 	 */
 	public void nextSource() {
-		System.arraycopy(lastCountersOfCurrentSource, 0, lastCountersOfPreviousSource, 0, PID_COUNT);
+		System.arraycopy(lastCountersOfCurrentSource, 0, lastCountersOfPreviousSource, 0, Constants.PID_COUNT);
 		Arrays.fill(lastCountersOfCurrentSource, NONE);
 		Arrays.fill(continuityFixes, NONE);
 		firstSource = false;

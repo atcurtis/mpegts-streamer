@@ -58,7 +58,7 @@ public class PMTSection extends PSISection {
 		return getSpecificId();
 	}
 
-	/** The PCR PID; {@code 0x1FFF} when the program has none. */
+	/** The PCR PID; {@link Constants#NULL_PID} when the program has none. */
 	public int getPcrPid() {
 		return pcrPid;
 	}
@@ -99,7 +99,7 @@ public class PMTSection extends PSISection {
 		}
 		// PSISection.parse leaves the limit at the end of the section; the last 4 bytes are the CRC.
 		section.limit(section.limit() - 4);
-		int pcrPid = section.getShort() & 0x1fff;
+		int pcrPid = section.getShort() & Constants.PID_MASK;
 		int programInfoLength = section.getShort() & 0x0fff;
 		List<Descriptor> programDescriptors = descriptors(read(section, programInfoLength));
 		List<PMTStream> streams = new ArrayList<>();
@@ -108,7 +108,7 @@ public class PMTSection extends PSISection {
 				throw new IllegalArgumentException("PMT stream entry cut short");
 			}
 			int streamType = section.get() & 0xff;
-			int pid = section.getShort() & 0x1fff;
+			int pid = section.getShort() & Constants.PID_MASK;
 			int esInfoLength = section.getShort() & 0x0fff;
 			streams.add(new PMTStream(streamType, pid, descriptors(read(section, esInfoLength))));
 		}

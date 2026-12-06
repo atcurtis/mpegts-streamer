@@ -33,8 +33,6 @@ final class Retimer {
 	/** Default for how far a PTS/DTS may lead its clock's PCR and still count as sent: 10 s. */
 	static final long DEFAULT_MAX_LEAD_TICKS = 10 * 27_000_000L;
 
-	/** The null packet PID; as a PCR_PID it means the program has no PCR. */
-	private static final int NULL_PID = 0x1FFF;
 
 	/** A packet to send, and the output clock time (27 MHz ticks) to wait for first. */
 	record Scheduled(MTSPacket packet, long sendAtTicks) {
@@ -71,7 +69,7 @@ final class Retimer {
 	private final Map<Integer, Program> programsByPmtPid = new HashMap<>();
 	private final Map<Integer, Clock> clocksByPcrPid = new HashMap<>();
 	/** Indexed by PID: the clock of each PID in a known program, or null. */
-	private final Clock[] clocksByPid = new Clock[0x2000];
+	private final Clock[] clocksByPid = new Clock[Constants.PID_COUNT];
 	private long latestSentTicks;
 	private Long sharedAnchor;
 	private long reanchorCount;
@@ -130,7 +128,7 @@ final class Retimer {
 		Arrays.fill(clocksByPid, null);
 		for (Program program : programsByPmtPid.values()) {
 			Clock clock = null;
-			if (program.pcrPid != NULL_PID) {
+			if (program.pcrPid != Constants.NULL_PID) {
 				clock = clocks.computeIfAbsent(program.pcrPid,
 						pid -> clocksByPcrPid.getOrDefault(pid, new Clock(pid)));
 				clocksByPid[program.pcrPid] = clock;

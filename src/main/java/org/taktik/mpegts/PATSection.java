@@ -31,7 +31,7 @@ public class PATSection extends PSISection {
         while(data.remaining() > 4) {
             int programNum = data.getShort() & '\uffff';
             int w = data.getShort();
-            int pid = w & 8191;
+            int pid = w & Constants.PID_MASK;
             if (programNum == 0) {
                 networkPids.add(pid);
             } else {
