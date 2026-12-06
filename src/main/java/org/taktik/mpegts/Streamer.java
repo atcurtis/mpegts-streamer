@@ -3,6 +3,7 @@ package org.taktik.mpegts;
 import java.nio.ByteBuffer;
 import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Maps;
@@ -15,14 +16,17 @@ import org.taktik.mpegts.sources.MTSSource;
 public class Streamer {
 	static final Logger log = LoggerFactory.getLogger("streamer");
 
+	private static final long POLL_TIMEOUT_MILLIS = 1;
+
 	private MTSSource source;
 	private MTSSink sink;
 	//private final List<ProgramChangeListener> programChangeListenerList;
 
 	private ArrayBlockingQueue<MTSPacket> buffer;
 	private int bufferSize;
-	private boolean endOfSourceReached;
-	private boolean streamingShouldStop;
+	// Written and read across the caller, buffering and streaming threads.
+	private volatile boolean endOfSourceReached;
+	private volatile boolean streamingShouldStop;
 
 	private PATSection patSection;
 	private TreeMap<Integer,PMTSection> pmtSection;
@@ -106,7 +110,13 @@ public class Streamer {
 			// Initialize time to sleep
 			long sleepNanos = 0;
 
-			packet = buffer.poll();
+			// Wait briefly rather than spin when the buffer is empty.
+			try {
+				packet = buffer.poll(POLL_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+			} catch (InterruptedException e) {
+				// Loop round to re-check streamingShouldStop.
+				continue;
+			}
 
 			if (packet == null) {
 				if (endOfSourceReached) {
