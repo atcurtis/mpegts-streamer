@@ -1,5 +1,6 @@
 package org.taktik.mpegts.sources;
 
+import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -29,6 +30,8 @@ public class MTSBuffer implements MTSSource {
 	private static final Object END = new Object();
 	/** How often a reader waiting for room checks whether it should stop. */
 	private static final long STOP_POLL_MILLIS = 10;
+	/** How long close() waits for a read in progress before closing the source under it. */
+	private static final Duration STOP_GRACE = Duration.ofMillis(200);
 
 	private record Failure(Exception exception) {
 	}
@@ -40,6 +43,10 @@ public class MTSBuffer implements MTSSource {
 	private Thread reader;
 	private volatile boolean stopping;
 	private volatile CountDownLatch filled = new CountDownLatch(1);
+	/** The reader has queued the end, or a failure: it reads no more until a reset. */
+	private volatile boolean readerDone;
+	/** Taken from the queue by awaitNext(), for the next nextPacket(). */
+	private Object peeked;
 	/** The reader has been started since the last reset. */
 	private boolean started;
 	/** The end, or a failure, has been passed on: nextPacket() returns null from now on. */
@@ -87,6 +94,7 @@ public class MTSBuffer implements MTSSource {
 					}
 				}
 				if (!(item instanceof MTSPacket)) {
+					readerDone = true;
 					return;
 				}
 				if (queue.remainingCapacity() == 0) {
@@ -107,7 +115,8 @@ public class MTSBuffer implements MTSSource {
 			return null;
 		}
 		start();
-		Object item = queue.take();
+		Object item = peeked != null ? peeked : queue.take();
+		peeked = null;
 		if (item instanceof MTSPacket packet) {
 			return packet;
 		}
@@ -119,6 +128,25 @@ public class MTSBuffer implements MTSSource {
 		return null;
 	}
 
+	/**
+	 * Waits up to {@code timeout} for the next packet, or the end, to arrive. Returns true if it has,
+	 * so that {@link #nextPacket()} will not wait.
+	 */
+	public boolean awaitNext(long timeout, TimeUnit unit) throws InterruptedException {
+		Preconditions.checkState(!closed, "buffer is closed");
+		if (ended || peeked != null) {
+			return true;
+		}
+		start();
+		peeked = queue.poll(timeout, unit);
+		return peeked != null;
+	}
+
+	/** It holds as many packets as its limit allows, or the rest of the source up to its end. */
+	public boolean isFull() {
+		return readerDone || (started && queue.remainingCapacity() == 0);
+	}
+
 	/** Stops the reader, waiting for any read in progress, and empties the buffer. */
 	private synchronized void stopReading() throws InterruptedException {
 		stopping = true;
@@ -127,22 +155,40 @@ public class MTSBuffer implements MTSSource {
 			reader = null;
 		}
 		queue.clear();
+		peeked = null;
+		readerDone = false;
 		started = false;
 		ended = false;
 		filled = new CountDownLatch(1);
 	}
 
-	/** Stops reading ahead, then closes the source. */
+	/**
+	 * Stops reading ahead, then closes the source. A read that is still going after a short wait, a
+	 * stalled network read say, is not waited for: the source is closed under it to end it.
+	 */
 	@Override
 	public void close() throws Exception {
 		if (closed) {
 			return;
 		}
 		closed = true;
+		stopping = true;
+		boolean sourceClosed = false;
 		try {
+			Thread running;
+			synchronized (this) {
+				running = reader;
+			}
+			if (running != null && !running.join(STOP_GRACE)) {
+				log.debug("{}: closing the source under a read in progress", name);
+				sourceClosed = true;
+				source.close();
+			}
 			stopReading();
 		} finally {
-			source.close();
+			if (!sourceClosed) {
+				source.close();
+			}
 		}
 	}
 

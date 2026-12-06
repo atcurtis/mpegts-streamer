@@ -177,6 +177,88 @@ public class MTSBufferTest {
 		});
 	}
 
+	/** Serves the sample packets, one per permit; closing it frees a read stuck waiting, as closing a socket would. */
+	private static final class Gated implements MTSSource {
+		final java.util.concurrent.Semaphore permits = new java.util.concurrent.Semaphore(0);
+		volatile boolean closed;
+		int position;
+
+		@Override
+		public MTSPacket nextPacket() throws Exception {
+			permits.acquire();
+			if (closed) {
+				throw new java.io.IOException("closed");
+			}
+			return PACKETS.get(position++ % PACKETS.size());
+		}
+
+		@Override
+		public void close() {
+			closed = true;
+			permits.release(1000);
+		}
+	}
+
+	@Test
+	public void awaitNextWaitsNoLongerThanItIsTold() throws Exception {
+		assertTimeoutPreemptively(TIMEOUT, () -> {
+			Gated gated = new Gated();
+			MTSBuffer buffer = MTSBuffer.builder().source(gated).limit(8).build();
+			assertFalse(buffer.awaitNext(50, java.util.concurrent.TimeUnit.MILLISECONDS));
+			gated.permits.release();
+			assertTrue(buffer.awaitNext(5, java.util.concurrent.TimeUnit.SECONDS));
+			assertSame(PACKETS.get(0), buffer.nextPacket());
+			assertFalse(buffer.awaitNext(0, java.util.concurrent.TimeUnit.MILLISECONDS));
+			buffer.close();
+		});
+	}
+
+	@Test
+	public void awaitNextIsTrueAtTheEnd() throws Exception {
+		assertTimeoutPreemptively(TIMEOUT, () -> {
+			MTSBuffer buffer = MTSBuffer.builder().source(new Counting(1)).limit(8).build();
+			assertTrue(buffer.awaitNext(5, java.util.concurrent.TimeUnit.SECONDS));
+			assertSame(PACKETS.get(0), buffer.nextPacket());
+			assertTrue(buffer.awaitNext(5, java.util.concurrent.TimeUnit.SECONDS));
+			assertNull(buffer.nextPacket());
+			assertTrue(buffer.awaitNext(0, java.util.concurrent.TimeUnit.MILLISECONDS));
+			buffer.close();
+		});
+	}
+
+	@Test
+	public void isFullOnceItHoldsItsLimitOrTheWholeSource() throws Exception {
+		assertTimeoutPreemptively(TIMEOUT, () -> {
+			MTSBuffer longer = MTSBuffer.builder().source(new Counting(100)).limit(5).build();
+			assertFalse(longer.isFull());
+			longer.start().awaitFilled();
+			assertTrue(longer.isFull());
+			longer.close();
+
+			Gated gated = new Gated();
+			MTSBuffer stalled = MTSBuffer.builder().source(gated).limit(5).build().start();
+			gated.permits.release(3);
+			Thread.sleep(50);
+			assertFalse(stalled.isFull());
+			stalled.close();
+
+			MTSBuffer shorter = MTSBuffer.builder().source(new Counting(2)).limit(5).build().start().awaitFilled();
+			assertTrue(shorter.isFull());
+			shorter.close();
+		});
+	}
+
+	@Test
+	public void closeDoesNotWaitForASourceStuckInARead() throws Exception {
+		assertTimeoutPreemptively(TIMEOUT, () -> {
+			Gated gated = new Gated();
+			MTSBuffer buffer = MTSBuffer.builder().source(gated).limit(5).build().start();
+			Thread.sleep(20);
+			buffer.close();
+			assertTrue(gated.closed);
+		});
+	}
+
 	@Test
 	public void bufferOfAnUnresettableSourceIsNotResettable() throws Exception {
 		MTSBuffer buffer = MTSBuffer.builder().source(once(new Counting(3))).build();
