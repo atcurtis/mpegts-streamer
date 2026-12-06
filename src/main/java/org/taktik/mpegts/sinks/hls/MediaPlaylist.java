@@ -3,6 +3,7 @@ package org.taktik.mpegts.sinks.hls;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -114,7 +115,7 @@ final class MediaPlaylist {
 				.ongoing(!ended);
 		for (SegmentInfo segment : window) {
 			builder.addMediaSegments(MediaSegment.builder()
-					.programDateTime(OffsetDateTime.ofInstant(segment.programDateTime(), ZoneOffset.UTC))
+					.programDateTime(OffsetDateTime.ofInstant(segment.programDateTime().truncatedTo(ChronoUnit.MILLIS), ZoneOffset.UTC))
 					.discontinuity(segment.discontinuity())
 					.duration(Math.round(segment.durationSeconds() * 1000) / 1000.0)
 					.uri(segment.fileName())

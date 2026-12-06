@@ -196,6 +196,14 @@ public class MediaPlaylistTest {
 	}
 
 	@Test
+	public void programDateTimeKeepsMillisecondsOnly() {
+		MediaPlaylist playlist = new MediaPlaylist(5, 5, 6);
+		playlist.add(new SegmentInfo(0, "out_0_0.ts", 1.6, false, Instant.parse("2026-12-06T16:03:55.563732124Z")));
+		String text = playlist.render();
+		assertTrue(text.contains("#EXT-X-PROGRAM-DATE-TIME:2026-12-06T16:03:55.563Z\n"), text);
+	}
+
+	@Test
 	public void malformedExistingPlaylistStartsFresh() {
 		assertEquals(Optional.empty(), MediaPlaylist.resume("garbage", 3, 3, 6));
 		assertEquals(Optional.empty(), MediaPlaylist.resume("#EXTM3U\n#EXTINF:abc,\nx.ts\n", 3, 3, 6));
