@@ -29,13 +29,18 @@ import org.taktik.mpegts.sinks.hls.HLSSink;
  * <li>{@code -Dhls.dir}: where the HLS output goes (default {@code /dev/shm/hls_live}).</li>
  * <li>{@code -Dexperiment.seconds}: stop after this long; by default an experiment runs until its
  *     programme ends, which may be never.</li>
+ * <li>{@code -Dpcr.debug=true}: log every PCR sent to UDP, as {@code wip} did (about 120 lines a
+ *     second).</li>
  * </ul>
  *
- * Output goes to UDP port 1234 (watch {@code udp://@:1234} in VLC), with {@code wip}'s PCR logging,
- * and to an {@link HLSSink} (play {@code master.m3u8} in the HLS directory).
+ * Output goes to UDP port 1234 (watch {@code udp://@:1234} in VLC) and to an {@link HLSSink} (play
+ * {@code master.m3u8} in the HLS directory).
  */
 final class MediaExperiments {
 	static final String ENABLE = "media.experiments";
+
+	/** The media's first programme number; the rest follow on. */
+	static final int FIRST_PROGRAM = 101;
 
 	private static final Logger LOGGER = LoggerFactory.getLogger(MediaExperiments.class);
 	private static final Pattern OWN_FILES = Pattern.compile("master\\.m3u8|out_\\d+(_\\d+\\.ts|\\.m3u8)(\\.tmp)?");
@@ -57,7 +62,7 @@ final class MediaExperiments {
 	}
 
 	/**
-	 * UDP port 1234 (through wip's PCR logging) and an HLSSink with one variant per programme of the
+	 * UDP port 1234 (through wip's PCR logging if {@code -Dpcr.debug=true}) and an HLSSink with one variant per programme of the
 	 * media's ladder, in a directory cleared of an earlier run's files.
 	 */
 	static MTSSink sinks(Duration segmentDuration, int playlistSize) throws IOException {
@@ -76,12 +81,16 @@ final class MediaExperiments {
 			hls.variant(v[0], v[1], v[2], v[3]);
 		}
 		LOGGER.info("Playing to udp://@:1234 and {}", dir.resolve("master.m3u8"));
-		return TeeSink.of(hls.build(), PCRDebugTransportFilter.wrap(UDPTransport.builder()
+		MTSSink udp = UDPTransport.builder()
 				.setAddress("127.0.0.1")
 				.setPort(1234)
 				.setSoTimeout(5000)
 				.setTtl(1)
-				.build()));
+				.build();
+		if (Boolean.getBoolean("pcr.debug")) {
+			udp = PCRDebugTransportFilter.wrap(udp);
+		}
+		return TeeSink.of(hls.build(), udp);
 	}
 
 	/** Streams until the programme ends, or for {@code -Dexperiment.seconds} if set. */

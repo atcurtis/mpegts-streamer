@@ -15,6 +15,7 @@ import org.taktik.mpegts.sinks.MTSSink;
 import org.taktik.mpegts.sources.MTSBuffer;
 import org.taktik.mpegts.sources.MTSSource;
 import org.taktik.mpegts.sources.MTSSources;
+import org.taktik.mpegts.sources.MultiVariantHLSMTSSource;
 import org.taktik.mpegts.sources.PlaceHolderMTSSource;
 
 /**
@@ -22,9 +23,9 @@ import org.taktik.mpegts.sources.PlaceHolderMTSSource;
  * HLS stream is put into a placeholder, read ahead 1 MB; it plays after the second countdown, then
  * the test card. Every variant of the HLS stream plays, one programme each.
  *
- * <p>The HLS stream is {@code -Dhls.url}, by default the LAN stream {@code wip} used. Its programmes
- * are numbered 1 to 4, while the media's are 101 to 104, so the HLS output shows only the countdowns
- * and the test card; UDP shows everything. See {@link MediaExperiments} for how to run it.
+ * <p>The HLS stream is {@code -Dhls.url}, by default the LAN stream {@code wip} used. Its variants
+ * are numbered from programme 101, like the media's, so each HLS output variant carries on through
+ * the splice. See {@link MediaExperiments} for how to run it.
  */
 public class Streamer4Test {
 
@@ -49,7 +50,10 @@ public class Streamer4Test {
 						public void run() {
 							try {
 								placeHolder.setSource(MTSBuffer.builder()
-										.source(MTSSources.hlsAllVariants(hls))
+										.source(MultiVariantHLSMTSSource.builder()
+												.uri(hls)
+												.firstProgramNumber(MediaExperiments.FIRST_PROGRAM)
+												.build())
 										.limit((1024 * 1024) / 188)
 										.build());
 							} catch (Exception e) {
