@@ -11,8 +11,9 @@ import org.taktik.mpegts.MTSPacket;
 
 /**
  * Every variant of an on-demand HLS master playlist as one MPEG-TS stream, one programme per
- * variant: an {@link HLSMTSSource} per variant under a {@link ProgramMuxMTSSource}. Programme
- * <i>k</i> is the <i>k</i>-th variant chosen.
+ * variant: an {@link HLSMTSSource} per variant under a {@link ProgramMuxMTSSource}. The
+ * <i>k</i>-th variant chosen (from 0) is programme <i>first</i>+<i>k</i>, {@code first} being 1
+ * unless {@link Builder#firstProgramNumber(int)} says otherwise.
  */
 public final class MultiVariantHLSMTSSource implements ResettableMTSSource {
 
@@ -45,6 +46,7 @@ public final class MultiVariantHLSMTSSource implements ResettableMTSSource {
 		private URI uri;
 		private int[] variants;
 		private int readAhead = 1;
+		private int firstProgramNumber = 1;
 
 		private Builder() {
 		}
@@ -69,6 +71,16 @@ public final class MultiVariantHLSMTSSource implements ResettableMTSSource {
 			return this;
 		}
 
+		/**
+		 * The first variant's programme number, the next one's one more, and so on; default 1. Use it
+		 * to match the programme numbers of another source the stream is spliced with.
+		 */
+		public Builder firstProgramNumber(int number) {
+			ProgramMuxMTSSource.builder().firstProgramNumber(number);
+			this.firstProgramNumber = number;
+			return this;
+		}
+
 		/** Reads and checks every chosen variant's playlist; a media playlist is refused. */
 		public MultiVariantHLSMTSSource build() throws IOException {
 			Objects.requireNonNull(uri, "uri");
@@ -82,7 +94,7 @@ public final class MultiVariantHLSMTSSource implements ResettableMTSSource {
 			}
 			List<HLSMTSSource> sources = new ArrayList<>();
 			try {
-				ProgramMuxMTSSource.Builder mux = ProgramMuxMTSSource.builder();
+				ProgramMuxMTSSource.Builder mux = ProgramMuxMTSSource.builder().firstProgramNumber(firstProgramNumber);
 				for (int index : chosen) {
 					Preconditions.checkArgument(index >= 0 && index < count, "variant %s of %s", index, count);
 					HLSMTSSource source = HLSMTSSource.builder().uri(uri).variant(index).readAhead(readAhead).build();
