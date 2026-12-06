@@ -26,7 +26,8 @@ import org.taktik.mpegts.SectionAssembler;
  * <p>Input <i>i</i> (from 0) becomes programme <i>i</i>+1, with its PMT on PID {@code 0x1000 + i}
  * and its elementary streams on {@code 0x100 + 0x20·i + j}, <i>j</i> counting its PIDs in the order
  * its PMTs first list them (the PCR PID last, if it is not a stream's). The mapping never changes.
- * Elementary-stream packets keep every byte but their PID. Packets on any other PID are dropped,
+ * Elementary-stream packets keep every byte but their PID, and the source-start flag; a flag on a
+ * packet that is dropped or replaced moves to that input's next packet out. Packets on any other PID are dropped,
  * and so are an input's packets before its first PMT. From an input with several programmes, only
  * the first in its PAT is used.
  *
@@ -89,6 +90,10 @@ public class ProgramMuxMTSSource implements MTSSource {
 			MTSPacket packet = input.next;
 			input.next = null;
 			input.readAhead();
+			if (packet.isSourceStart()) {
+				// Carried to the next packet this input sends out, should this one be dropped or replaced.
+				input.pendingSourceStart = true;
+			}
 			Long pcr = pcr(packet);
 			if (pcr != null) {
 				if (input.firstPcr < 0) {
@@ -151,7 +156,7 @@ public class ProgramMuxMTSSource implements MTSSource {
 		Integer mapped = input.pidMap.get(pid);
 		if (mapped != null && input.pmtSeen) {
 			packet.setPid(mapped);
-			queue.add(packet);
+			queue.add(input.mark(packet));
 		}
 	}
 
@@ -169,7 +174,7 @@ public class ProgramMuxMTSSource implements MTSSource {
 
 	private void queueSection(int pid, byte[] section, Input input) {
 		for (byte[] b : PsiPackets.packets(pid, section, input.pmtContinuity)) {
-			queue.add(new MTSPacket(ByteBuffer.wrap(b)));
+			queue.add(input.mark(new MTSPacket(ByteBuffer.wrap(b))));
 			input.pmtContinuity++;
 		}
 	}
@@ -216,6 +221,8 @@ public class ProgramMuxMTSSource implements MTSSource {
 		long latestPcr = -1;
 		MTSPacket next;
 		boolean ended;
+		/** A packet that started a new source was dropped or replaced: the next one sent out is marked. */
+		boolean pendingSourceStart;
 
 		Input(int index, MTSSource source) {
 			this.index = index;
@@ -232,6 +239,14 @@ public class ProgramMuxMTSSource implements MTSSource {
 			if (next == null) {
 				ended = true;
 			}
+		}
+
+		MTSPacket mark(MTSPacket packet) {
+			if (pendingSourceStart) {
+				packet.setSourceStart(true);
+				pendingSourceStart = false;
+			}
+			return packet;
 		}
 
 		void end() {

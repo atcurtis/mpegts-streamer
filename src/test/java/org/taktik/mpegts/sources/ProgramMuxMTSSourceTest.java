@@ -314,6 +314,20 @@ public class ProgramMuxMTSSourceTest {
 	}
 
 	@Test
+	public void sourceStartsAreCarriedToTheInputsNextPacket() throws Exception {
+		List<MTSPacket> input = read(f(), Integer.MAX_VALUE);
+		input.get(0).setSourceStart(true); // the PAT, which the muxer replaces
+		input.get(5000).setSourceStart(true);
+		List<MTSPacket> output = drain(ProgramMuxMTSSource.builder().addSource(of(input, null)).build());
+		List<MTSPacket> marked = output.stream().filter(MTSPacket::isSourceStart).toList();
+		assertEquals(2, marked.size(), "marked packets");
+		for (MTSPacket p : marked) {
+			assertTrue(p.getPid() == 0x1000 || (p.getPid() >= 0x100 && p.getPid() < 0x120), "on input 0: " + p.getPid());
+		}
+		assertTrue(output.indexOf(marked.get(0)) < 5, "the first mark comes at the start");
+	}
+
+	@Test
 	public void refusesTooManyInputs() {
 		ProgramMuxMTSSource.Builder builder = ProgramMuxMTSSource.builder();
 		for (int i = 0; i < 121; i++) {
