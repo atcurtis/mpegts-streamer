@@ -91,6 +91,11 @@ public class MTSSources {
 	}
 
 	/** A source with no packets: see {@link NullMTSSource}. */
+	/** The first variant of an on-demand HLS stream, from a master or media playlist. */
+	public static HLSMTSSource hls(URI uri) throws IOException {
+		return HLSMTSSource.builder().uri(uri).build();
+	}
+
 	public static ResettableMTSSource nullSource() {
 		return NullMTSSource.INSTANCE;
 	}
