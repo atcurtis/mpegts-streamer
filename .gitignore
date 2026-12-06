@@ -4,3 +4,6 @@ hs_err_pid*
 build/
 .idea/
 *.iml
+
+# Local test media (copied from D:\media for the wip tests); not for git
+/media/
