@@ -141,13 +141,20 @@ public final class HLSSink implements MTSSink {
 		if (!resuming) {
 			deleteOwnFiles(name -> true);
 		}
-		List<VariantSegmenter> created = new ArrayList<>();
+		List<MediaPlaylist> playlists = new ArrayList<>();
 		for (int i = 0; i < variants.size(); i++) {
 			int index = i;
-			MediaPlaylist playlist = playlist("out_" + i + ".m3u8", resuming,
-					name -> name.startsWith("out_" + index + "_") || name.equals("out_" + index + ".m3u8"));
+			playlists.add(playlist("out_" + i + ".m3u8", resuming,
+					name -> name.startsWith("out_" + index + "_") || name.equals("out_" + index + ".m3u8")));
+		}
+		// Every variant continues from the same number, even if one got further than another before
+		// the restart or its playlist could not be read, so segment N is the same moment in each.
+		long next = playlists.stream().mapToLong(MediaPlaylist::nextSequence).max().orElse(0);
+		List<VariantSegmenter> created = new ArrayList<>();
+		for (int i = 0; i < variants.size(); i++) {
+			playlists.get(i).skipTo(next);
 			created.add(new VariantSegmenter(i, dir, variants.get(i).programNumber(), segmentTicks, maxSegmentTicks,
-					new RandomAccessKeyFrameDetector(), playlist, outputTimeZero));
+					new RandomAccessKeyFrameDetector(), playlists.get(i), outputTimeZero));
 		}
 		segmenters = List.copyOf(created);
 		if (subtitleLanguage != null) {

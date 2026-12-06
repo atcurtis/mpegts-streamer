@@ -372,6 +372,41 @@ public class HLSSinkTest {
 	}
 
 	@Test
+	public void restartGivesEveryVariantTheSameNextNumber() throws Exception {
+		Driver first = started(twoVariants().playlistSize(10).build(), 0, 1, PMT1, 2, PMT2);
+		first.frames(0, 3 * TWO_S, false);
+		// The crash came after variant 0 listed segment 2 but before variant 1 did.
+		String one = read("out_1.m3u8");
+		String lagging = one.replaceAll("#EXT-X-PROGRAM-DATE-TIME:[^\n]*\n#EXTINF:[^\n]*\nout_1_2\\.ts\n", "");
+		assertFalse(lagging.contains("out_1_2.ts"), lagging);
+		Files.writeString(dir.resolve("out_1.m3u8"), lagging);
+
+		Driver second = started(twoVariants().playlistSize(10).build(), 0, 1, PMT1, 2, PMT2);
+		second.frames(0, TWO_S, false);
+		second.sink.close();
+		assertTrue(read("out_0.m3u8").contains("out_0_3.ts"), read("out_0.m3u8"));
+		String text = read("out_1.m3u8");
+		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n#EXTINF:2.000,\nout_1_3.ts\n"), text);
+		assertFalse(text.contains("out_1_2.ts"), text);
+	}
+
+	@Test
+	public void unreadablePlaylistRestartsAtTheSharedNumber() throws Exception {
+		Driver first = started(twoVariants().playlistSize(10).build(), 0, 1, PMT1, 2, PMT2);
+		first.frames(0, 3 * TWO_S, false);
+		Files.writeString(dir.resolve("out_1.m3u8"), "not a playlist");
+
+		Driver second = started(twoVariants().playlistSize(10).build(), 0, 1, PMT1, 2, PMT2);
+		second.frames(0, TWO_S, false);
+		second.sink.close();
+		String text = read("out_1.m3u8");
+		assertTrue(text.contains("#EXT-X-MEDIA-SEQUENCE:0\n"), text);
+		assertTrue(text.startsWith("#EXTM3U") && text.indexOf("out_1_") == text.indexOf("out_1_3.ts"), text);
+		assertFalse(Files.exists(dir.resolve("out_1_0.ts")), "the unreadable track's old files are gone");
+		assertTrue(read("out_0.m3u8").contains("out_0_3.ts"), read("out_0.m3u8"));
+	}
+
+	@Test
 	public void freshStartDeletesLeftovers() throws Exception {
 		for (String name : List.of("out_7_3.ts", "out_7.m3u8", "subs_9.vtt", "subs.m3u8", "master.m3u8", "notes.txt")) {
 			Files.writeString(dir.resolve(name), "x");

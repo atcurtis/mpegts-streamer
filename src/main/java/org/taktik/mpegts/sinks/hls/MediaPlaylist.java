@@ -51,6 +51,15 @@ final class MediaPlaylist {
 		return nextSequence;
 	}
 
+	/**
+	 * Raises the next file number to at least {@code sequence}, so that every track of the sink
+	 * continues from the same number after a restart. Numbers skipped are never used; window
+	 * positions and {@code EXT-X-MEDIA-SEQUENCE} are unaffected.
+	 */
+	void skipTo(long sequence) {
+		nextSequence = Math.max(nextSequence, sequence);
+	}
+
 	/** Uses up the next number without listing a segment, after a segment had to be abandoned. */
 	void abandonSequence() {
 		nextSequence++;

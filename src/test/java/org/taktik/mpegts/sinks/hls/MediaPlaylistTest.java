@@ -122,6 +122,19 @@ public class MediaPlaylistTest {
 	}
 
 	@Test
+	public void skipToRaisesTheNextNumberOnly() {
+		MediaPlaylist playlist = new MediaPlaylist(5, 5, 6);
+		addN(playlist, 2);
+		playlist.skipTo(7);
+		assertEquals(7, playlist.nextSequence());
+		playlist.skipTo(3);
+		assertEquals(7, playlist.nextSequence(), "never lowers it");
+		playlist.add(seg(playlist, false));
+		assertTrue(playlist.render().contains("#EXT-X-MEDIA-SEQUENCE:0\n"), "positions are unchanged");
+		assertTrue(playlist.render().contains("_7."), playlist.render());
+	}
+
+	@Test
 	public void endAppendsEndlist() {
 		MediaPlaylist playlist = new MediaPlaylist(5, 5, 6);
 		addN(playlist, 1);
