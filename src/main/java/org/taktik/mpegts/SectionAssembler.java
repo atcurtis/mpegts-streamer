@@ -8,17 +8,23 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.IntPredicate;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * Puts PSI sections (PAT, PMT, …) back together from the TS packets that carry them, one section
  * in progress per PID.
  *
  * <p>A section may span several packets, and a packet may hold the end of one section and the start
  * of others: its {@code pointer_field} says where the first new one begins. A continuation packet
- * with no section in progress, or a section_length over 1021, is ignored. The CRC is not checked.
+ * with no section in progress, or a section_length over 1021, is ignored. A section whose
+ * {@code section_syntax_indicator} is set (PAT, PMT and every other long-form section) must pass its
+ * CRC-32/MPEG-2 check, or it is dropped.
  *
  * <p>Not thread-safe.
  */
 public final class SectionAssembler {
+	private static final Logger log = LoggerFactory.getLogger(SectionAssembler.class);
 	private static final int MAX_SECTION_LENGTH = 0x3fd;
 	private static final int STUFFING = 0xff;
 
@@ -65,8 +71,15 @@ public final class SectionAssembler {
 			return taken;
 		}
 
+		/** The complete section, or null if it fails its CRC check. */
 		Section finish(int pid) {
-			return new Section(pid, ByteBuffer.wrap(bytes.toByteArray()).asReadOnlyBuffer(), List.copyOf(packets));
+			byte[] data = bytes.toByteArray();
+			boolean syntaxIndicator = (data[1] & 0x80) != 0;
+			if (syntaxIndicator && Crc32Mpeg2.compute(data, 0, data.length) != 0) {
+				log.debug("Dropping table 0x{} section on PID {}: CRC mismatch", Integer.toHexString(data[0] & 0xff), pid);
+				return null;
+			}
+			return new Section(pid, ByteBuffer.wrap(data).asReadOnlyBuffer(), List.copyOf(packets));
 		}
 	}
 
@@ -121,7 +134,7 @@ public final class SectionAssembler {
 				inProgress.put(pid, next);
 				break;
 			}
-			done.add(next.finish(pid));
+			addIfValid(next.finish(pid), done);
 		}
 		return done;
 	}
@@ -141,7 +154,13 @@ public final class SectionAssembler {
 			inProgress.remove(pid);
 		} else if (current.complete()) {
 			inProgress.remove(pid);
-			done.add(current.finish(pid));
+			addIfValid(current.finish(pid), done);
+		}
+	}
+
+	private static void addIfValid(Section section, List<Section> done) {
+		if (section != null) {
+			done.add(section);
 		}
 	}
 }

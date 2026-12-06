@@ -151,4 +151,40 @@ public class SectionAssemblerTest {
 		List<MTSPacket> ok = TestPackets.psiPackets(PMT, TestPackets.pmtSection(1, 256, 257, 0));
 		assertEquals(1, feed(ok).size(), "the next section still assembles");
 	}
+	@Test
+	public void sectionWithABadCrcIsDropped() {
+		byte[] corrupt = TestPackets.withCrc(TestPackets.pmtSection(1, 256, 257, 0));
+		corrupt[corrupt.length - 1] ^= 1;
+		assertTrue(feed(List.of(packet(PMT, true, 0, concat(new byte[] {0}, corrupt)))).isEmpty());
+		List<MTSPacket> ok = TestPackets.psiPackets(PMT, TestPackets.pmtSection(1, 256, 257, 0));
+		assertEquals(1, feed(ok).size(), "the next section still assembles");
+	}
+
+	@Test
+	public void badCrcDropsOnlyThatSectionOfAPacket() {
+		byte[] a = TestPackets.withCrc(TestPackets.pmtSection(1, 256, 257, 0));
+		byte[] b = TestPackets.withCrc(TestPackets.pmtSection(1, 300, 301, 0));
+		a[8] ^= 0x10; // corrupt a payload byte
+		List<SectionAssembler.Section> sections = feed(List.of(packet(PMT, true, 0, concat(new byte[] {0}, a, b))));
+		assertEquals(1, sections.size());
+		assertArrayEquals(b, bytes(sections.get(0).data()));
+	}
+
+	@Test
+	public void multiPacketSectionWithABadCrcIsDropped() {
+		List<MTSPacket> packets = TestPackets.psiPackets(PMT, TestPackets.pmtSection(1, 256, 257, 200));
+		byte[] second = TestPackets.bytes(packets.get(1));
+		second[20] ^= 0x01; // inside the section's second part
+		assertTrue(assembler.accept(packets.get(0)).isEmpty());
+		assertTrue(assembler.accept(new MTSPacket(ByteBuffer.wrap(second))).isEmpty());
+	}
+
+	@Test
+	public void sectionWithoutSyntaxIndicatorIsNotCrcChecked() {
+		// table_id 0x70 (TDT): section_syntax_indicator 0, section_length 5, a UTC time, no CRC.
+		byte[] tdt = {0x70, 0x70, 0x05, (byte) 0xe8, 0x1a, 0x12, 0x34, 0x56};
+		List<SectionAssembler.Section> sections = feed(List.of(packet(PMT, true, 0, concat(new byte[] {0}, tdt))));
+		assertEquals(1, sections.size());
+		assertArrayEquals(tdt, bytes(sections.get(0).data()));
+	}
 }

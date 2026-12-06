@@ -1,4 +1,4 @@
-package org.taktik.mpegts.sinks.hls;
+package org.taktik.mpegts;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -6,8 +6,6 @@ import java.io.File;
 import java.nio.ByteBuffer;
 
 import org.junit.jupiter.api.Test;
-import org.taktik.mpegts.MTSPacket;
-import org.taktik.mpegts.TestPackets;
 import org.taktik.mpegts.sources.MTSSource;
 import org.taktik.mpegts.sources.MTSSources;
 

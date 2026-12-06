@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.ByteBuffer;
 
 import org.junit.jupiter.api.Test;
+import org.taktik.mpegts.Crc32Mpeg2;
 import org.taktik.mpegts.PATSection;
 
 public class PatPacketTest {

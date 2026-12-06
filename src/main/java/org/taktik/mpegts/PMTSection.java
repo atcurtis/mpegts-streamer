@@ -8,7 +8,7 @@ import java.util.List;
  * A PMT (program map table) section: the PCR PID and elementary streams of one program.
  *
  * <p>Descriptor lengths are read as unsigned bytes, so descriptors of up to 255 bytes are kept whole.
- * The CRC is not checked.
+ * {@link #parse} does not check the CRC: {@link SectionAssembler} does, before a section gets here.
  */
 public class PMTSection extends PSISection {
 	public static final int TABLE_ID = 0x02;

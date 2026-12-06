@@ -3,6 +3,7 @@ package org.taktik.mpegts.sinks.hls;
 import java.util.Arrays;
 
 import org.taktik.mpegts.Constants;
+import org.taktik.mpegts.Crc32Mpeg2;
 
 /** Builds the PAT written at the start of each segment: one TS packet listing a single program. */
 final class PatPacket {

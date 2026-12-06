@@ -1,10 +1,10 @@
-package org.taktik.mpegts.sinks.hls;
+package org.taktik.mpegts;
 
 /**
  * The CRC used by MPEG-TS PSI sections: CRC-32/MPEG-2 (polynomial 0x04C11DB7, initial value
  * 0xFFFFFFFF, not reflected, no final XOR). {@link java.util.zip.CRC32} is a different CRC.
  */
-final class Crc32Mpeg2 {
+public final class Crc32Mpeg2 {
 	private static final int[] TABLE = new int[256];
 
 	static {
@@ -20,7 +20,7 @@ final class Crc32Mpeg2 {
 	private Crc32Mpeg2() {
 	}
 
-	static int compute(byte[] data, int offset, int length) {
+	public static int compute(byte[] data, int offset, int length) {
 		int crc = 0xFFFFFFFF;
 		for (int i = offset; i < offset + length; i++) {
 			crc = (crc << 8) ^ TABLE[((crc >>> 24) ^ data[i]) & 0xff];
