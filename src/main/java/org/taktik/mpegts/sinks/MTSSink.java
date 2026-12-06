@@ -2,9 +2,9 @@ package org.taktik.mpegts.sinks;
 
 import java.time.Instant;
 
-import org.jcodec.containers.mps.psi.PMTSection;
 import org.taktik.mpegts.MTSPacket;
 import org.taktik.mpegts.PATSection;
+import org.taktik.mpegts.PMTSection;
 
 public interface MTSSink extends AutoCloseable {
 	/**

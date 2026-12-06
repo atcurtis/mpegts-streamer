@@ -9,7 +9,6 @@ import java.util.concurrent.TimeUnit;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Maps;
-import org.jcodec.containers.mps.psi.PMTSection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.taktik.mpegts.sinks.MTSSink;
@@ -187,7 +186,7 @@ public class Streamer {
 				payload.rewind();
 				int pointer = payload.get() & 0xff;
 				payload.position(payload.position() + pointer);
-				PMTSection pmt = PMTSection.parsePMT(payload);
+				PMTSection pmt = PMTSection.parse(payload);
 				pmtSection.put(pid, pmt);
 				PMTSection.PMTStream[] streams = pmt.getStreams();
 				int[] esPids = new int[streams.length];

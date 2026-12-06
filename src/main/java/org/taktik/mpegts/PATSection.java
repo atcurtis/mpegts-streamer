@@ -1,7 +1,5 @@
 package org.taktik.mpegts;
 
-import org.jcodec.common.IntArrayList;
-
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -25,7 +23,7 @@ public class PATSection extends PSISection {
 
     public static PATSection parsePAT(ByteBuffer data) {
         PSISection psi = PSISection.parse(data);
-        IntArrayList networkPids = IntArrayList.createIntArrayList();
+        ArrayList<Integer> networkPids = new ArrayList<>();
         ArrayList<PROGSection> programs = new ArrayList<>();
 
         while(data.remaining() > 4) {
@@ -39,7 +37,7 @@ public class PATSection extends PSISection {
             }
         }
 
-        return new PATSection(psi, networkPids.toArray(), programs.toArray(PROGSection[]::new));
+        return new PATSection(psi, networkPids.stream().mapToInt(Integer::intValue).toArray(), programs.toArray(PROGSection[]::new));
     }
 
     public int[] getNetworkPids() {

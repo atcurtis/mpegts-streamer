@@ -18,11 +18,11 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import org.jcodec.containers.mps.psi.PMTSection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.taktik.mpegts.MTSPacket;
 import org.taktik.mpegts.PATSection;
+import org.taktik.mpegts.PMTSection;
 import org.taktik.mpegts.PROGSection;
 import org.taktik.mpegts.sinks.MTSSink;
 import org.taktik.mpegts.sinks.VTTCue;
@@ -324,7 +324,7 @@ public final class HLSSink implements MTSSink {
 		segmenters.get(index).setPmtPackets(assembly.packets);
 		try {
 			ByteBuffer section = ByteBuffer.wrap(assembly.section.toByteArray(), 0, assembly.needed);
-			applyPmt(index, packet.getPid(), PMTSection.parsePMT(section));
+			applyPmt(index, packet.getPid(), PMTSection.parse(section));
 		} catch (RuntimeException e) {
 			log.warn("Ignoring a malformed PMT on PID {}: {}", packet.getPid(), e.toString());
 		}

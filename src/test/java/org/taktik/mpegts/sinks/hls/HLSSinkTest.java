@@ -19,11 +19,11 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 
-import org.jcodec.containers.mps.psi.PMTSection;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.taktik.mpegts.MTSPacket;
 import org.taktik.mpegts.PATSection;
+import org.taktik.mpegts.PMTSection;
 import org.taktik.mpegts.TestPackets;
 
 public class HLSSinkTest {
@@ -105,9 +105,7 @@ public class HLSSinkTest {
 
 	/** A PMT with H.264 video (PCR on it) and AAC audio, and {@code infoBytes} of program-level descriptor. */
 	private static byte[] pmtSection(int programNumber, int videoPid, int audioPid, int infoBytes) {
-		// Descriptors of at most 100 bytes each: jcodec reads a descriptor's length as a signed byte.
-		int descriptors = (infoBytes + 99) / 100;
-		int programInfoLength = infoBytes + 2 * descriptors;
+		int programInfoLength = infoBytes == 0 ? 0 : infoBytes + 2;
 		int sectionLength = 9 + programInfoLength + 2 * 5 + 4;
 		byte[] s = new byte[3 + sectionLength - 4];
 		s[0] = 0x02;
@@ -121,12 +119,11 @@ public class HLSSinkTest {
 		s[10] = (byte) (0xf0 | (programInfoLength >> 8));
 		s[11] = (byte) programInfoLength;
 		int o = 12;
-		for (int left = infoBytes; left > 0; left -= 100) {
-			int n = Math.min(100, left);
-			s[o] = (byte) 0xc0; // private descriptors, to make the section long
-			s[o + 1] = (byte) n;
-			Arrays.fill(s, o + 2, o + 2 + n, (byte) 0x5a);
-			o += 2 + n;
+		if (infoBytes > 0) {
+			s[o] = (byte) 0xc0; // a private descriptor, to make the section long
+			s[o + 1] = (byte) infoBytes;
+			Arrays.fill(s, o + 2, o + 2 + infoBytes, (byte) 0x5a);
+			o += programInfoLength;
 		}
 		int[][] streams = {{0x1b, videoPid}, {0x0f, audioPid}};
 		for (int[] stream : streams) {
@@ -151,7 +148,7 @@ public class HLSSinkTest {
 		ByteBuffer payload = packet.getPayload().duplicate();
 		payload.rewind();
 		payload.position(payload.position() + 1 + (payload.get(payload.position()) & 0xff));
-		return PMTSection.parsePMT(payload);
+		return PMTSection.parse(payload);
 	}
 
 	// ---- stream driving ----
