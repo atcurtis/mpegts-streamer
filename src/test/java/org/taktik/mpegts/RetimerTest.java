@@ -238,4 +238,64 @@ public class RetimerTest {
 		assertTrue(retimer.process(pes(257, 1, null), 60).isEmpty(),
 				"a timed packet on the old program's PID is dropped, not sent on a foreign clock");
 	}
+
+	@Test
+	public void programsSharingAPcrPidBothAnchor() {
+		retimer.updateProgram(4097, 256, new int[] {258});
+		MTSPacket early = pes(258, 50_000, null);
+		assertTrue(retimer.process(early, 0).isEmpty(), "held until the shared PCR");
+		List<Retimer.Scheduled> sent = retimer.process(pcr(256, 5_000_000), 1000);
+		assertEquals(2, sent.size());
+		assertSame(early, sent.get(0).packet());
+		long offset = 1000 - 5_000_000;
+		assertEquals(50_000 + offset / 300, readPts(early));
+		Retimer.Scheduled later = only(retimer.process(pes(258, 60_000, null), 1000));
+		assertEquals(60_000 + offset / 300, readPts(later.packet()));
+		// The first program shares the clock, so it is anchored too.
+		Retimer.Scheduled other = only(retimer.process(pes(257, 70_000, null), 1000));
+		assertEquals(70_000 + offset / 300, readPts(other.packet()));
+	}
+
+	@Test
+	public void outlyingPtsDoesNotDelayNextAnchor() {
+		retimer.process(pcrWithPes(256, 0, 90_000, null), 0); // normal lead: 1 s
+		retimer.process(pes(257, 90_000L * 3600, null), 0);   // corrupt: an hour ahead
+		MTSPacket splice = pcr(256, 77_000_000);
+		splice.setSourceStart(true);
+		Retimer.Scheduled s = only(retimer.process(splice, 10));
+		assertEquals(90_000L * 300, s.sendAtTicks(), "anchored after the normal PTS, not the outlier");
+	}
+
+	@Test
+	public void maxTimestampLeadIsConfigurable() {
+		retimer = new Retimer(SECOND, 2 * SECOND, 8);
+		retimer.updateProgram(4096, 256, new int[] {256, 257});
+		retimer.process(pcrWithPes(256, 0, 90_000, null), 0);  // 1 s lead: counted
+		retimer.process(pes(257, 90_000L * 3, null), 0);        // 3 s lead: beyond 2 s, ignored
+		MTSPacket splice = pcr(256, 77_000_000);
+		splice.setSourceStart(true);
+		assertEquals(90_000L * 300, only(retimer.process(splice, 10)).sendAtTicks());
+	}
+
+	@Test
+	public void stallBeforeNextPcrHoldsPacketsAndReanchors() {
+		retimer.process(pcr(256, 5_000_000), 0);
+		long now = 3 * SECOND; // the source stalled for 3 s
+		MTSPacket afterStall = pes(257, 20_000, null);
+		assertTrue(retimer.process(afterStall, now).isEmpty(), "held: the old offset is stale");
+		List<Retimer.Scheduled> sent = retimer.process(pcr(256, 5_000_000 + FORTY_MS), now + 10);
+		assertEquals(2, sent.size());
+		assertSame(afterStall, sent.get(0).packet());
+		assertEquals(now + 10, sent.get(1).sendAtTicks());
+		long newOffset = now + 10 - (5_000_000 + FORTY_MS);
+		assertEquals(20_000 + newOffset / 300, readPts(afterStall));
+	}
+
+	@Test
+	public void discardHeldReportsAndClearsHeldPackets() {
+		retimer.process(payload(257), 0);
+		retimer.process(payload(257), 0);
+		assertEquals(2, retimer.discardHeld());
+		assertEquals(0, retimer.discardHeld());
+	}
 }

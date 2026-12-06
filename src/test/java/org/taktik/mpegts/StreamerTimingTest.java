@@ -34,13 +34,19 @@ public class StreamerTimingTest {
 		private final MTSSource inner;
 		private final IntPredicate skip;
 		private final boolean corruptFirstPat;
+		private final java.util.function.ObjIntConsumer<MTSPacket> tamper;
 		final List<Long> sourcePcrs = new ArrayList<>();
 		private int index;
 
 		TestSource(MTSSource inner, IntPredicate skip, boolean corruptFirstPat) {
+			this(inner, skip, corruptFirstPat, (p, i) -> { });
+		}
+
+		TestSource(MTSSource inner, IntPredicate skip, boolean corruptFirstPat, java.util.function.ObjIntConsumer<MTSPacket> tamper) {
 			this.inner = inner;
 			this.skip = skip;
 			this.corruptFirstPat = corruptFirstPat;
+			this.tamper = tamper;
 		}
 
 		@Override
@@ -56,6 +62,7 @@ public class StreamerTimingTest {
 				// pointer_field 0, table_id 0, then a section_length of 0, which is invalid.
 				packet.getPayload().put(2, (byte) 0xb0).put(3, (byte) 0x00);
 			}
+			tamper.accept(packet, sourcePcrs.size());
 			sourcePcrs.add(TestPackets.readPcr(packet));
 			return packet;
 		}
@@ -91,11 +98,18 @@ public class StreamerTimingTest {
 	}
 
 	private List<Sent> run(TestSource source, Duration threshold) throws Exception {
+		return run(source, threshold, null);
+	}
+
+	private List<Sent> run(TestSource source, Duration threshold, Duration maxLead) throws Exception {
 		FakeOutputClock clock = new FakeOutputClock(0);
 		CollectingSink sink = new CollectingSink(clock);
 		Streamer.StreamerBuilder builder = Streamer.builder().setSource(source).setSink(sink).setClock(clock);
 		if (threshold != null) {
 			builder.setDiscontinuityThreshold(threshold);
+		}
+		if (maxLead != null) {
+			builder.setMaxTimestampLead(maxLead);
 		}
 		Streamer streamer = builder.build();
 		streamer.stream();
@@ -238,5 +252,44 @@ public class StreamerTimingTest {
 		int sentBeforeStop = sink.bytes.size();
 		org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), streamer::stop);
 		assertEquals(sentBeforeStop, sink.bytes.size(), "no packets sent after stop()");
+	}
+
+	/** The splice, with the audio PTS of packet 10000's PES (or the next one) pushed an hour ahead. */
+	private TestSource spliceWithCorruptPts() throws Exception {
+		boolean[] done = {false};
+		return new TestSource(ProgMTSSource.builder()
+				.addSource(MTSSources.from(sample()))
+				.addSource(MTSSources.from(sample()))
+				.setFixContinuity(true)
+				.build(), i -> false, false, (packet, i) -> {
+					if (!done[0] && i >= 10000 && packet.getPid() == 257 && PesTimestamps.isPesStart(packet)) {
+						done[0] = true;
+						java.nio.ByteBuffer payload = packet.getPayload();
+						long pts = PesTimestamps.read(payload, PesTimestamps.PTS_OFFSET);
+						PesTimestamps.write(payload, PesTimestamps.PTS_OFFSET, pts + 90_000L * 3600);
+					}
+				});
+	}
+
+	private static long firstPcrAfterSplice(List<Sent> sent) {
+		for (int i = PACKETS_PER_COPY; i < sent.size(); i++) {
+			Long pcr = TestPackets.readPcr(sent.get(i).bytes());
+			if (pcr != null) {
+				return pcr;
+			}
+		}
+		throw new AssertionError("no PCR after the splice");
+	}
+
+	@Test
+	public void corruptPtsDoesNotDelayTheSplice() throws Exception {
+		long hour = 27_000_000L * 3600;
+		assertTrue(firstPcrAfterSplice(run(spliceWithCorruptPts(), null)) < hour);
+	}
+
+	@Test
+	public void maxTimestampLeadIsConfigurable() throws Exception {
+		long hour = 27_000_000L * 3600;
+		assertTrue(firstPcrAfterSplice(run(spliceWithCorruptPts(), null, Duration.ofHours(2))) >= hour);
 	}
 }

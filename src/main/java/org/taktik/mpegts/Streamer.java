@@ -34,18 +34,21 @@ public class Streamer {
 
 	private final OutputClock clock;
 	private final long discontinuityThresholdTicks;
+	private final long maxTimestampLeadTicks;
 	private Retimer retimer;
 	private long startNanos;
 
 	private Thread bufferingThread;
 	private Thread streamingThread;
 
-	private Streamer(MTSSource source, MTSSink sink, int bufferSize, OutputClock clock, Duration discontinuityThreshold) {
+	private Streamer(MTSSource source, MTSSink sink, int bufferSize, OutputClock clock, Duration discontinuityThreshold,
+			Duration maxTimestampLead) {
 		this.source = source;
 		this.sink = sink;
 		this.bufferSize = bufferSize;
 		this.clock = clock;
 		this.discontinuityThresholdTicks = discontinuityThreshold.toNanos() * 27 / 1000;
+		this.maxTimestampLeadTicks = maxTimestampLead.toNanos() * 27 / 1000;
 	}
 
 	public void stream() {
@@ -54,7 +57,7 @@ public class Streamer {
 		pmtSection = Maps.newTreeMap();
 		endOfSourceReached = false;
 		streamingShouldStop = false;
-		retimer = new Retimer(discontinuityThresholdTicks, bufferSize);
+		retimer = new Retimer(discontinuityThresholdTicks, maxTimestampLeadTicks, bufferSize);
 		startNanos = clock.nanoTime();
 		log.info("PreBuffering {} packets", bufferSize);
 		try {
@@ -135,6 +138,7 @@ public class Streamer {
 				packetCount++;
 			}
 		}
+		retimer.discardHeld();
 		log.info("Sent {} MPEG-TS packets", packetCount);
 	}
 
@@ -249,6 +253,7 @@ public class Streamer {
 		private int bufferSize;
 		private OutputClock clock = OutputClock.system();
 		private Duration discontinuityThreshold = Duration.ofSeconds(1);
+		private Duration maxTimestampLead = Duration.ofSeconds(10);
 
 		public StreamerBuilder() {
 			setBufferSize(1000);
@@ -281,6 +286,18 @@ public class Streamer {
 			return this;
 		}
 
+		/**
+		 * Sets how far ahead of its PCR a PTS or DTS may be and still be trusted when choosing
+		 * where to re-anchor after a splice. Timestamps further ahead are treated as corrupt, so
+		 * one bad value cannot delay the output. Defaults to 10 seconds.
+		 */
+		public StreamerBuilder setMaxTimestampLead(Duration maxTimestampLead) {
+			Preconditions.checkArgument(maxTimestampLead != null && !maxTimestampLead.isNegative(),
+					"max timestamp lead must not be negative");
+			this.maxTimestampLead = maxTimestampLead;
+			return this;
+		}
+
 		/** Replaces the clock, for tests. */
 		StreamerBuilder setClock(OutputClock clock) {
 			this.clock = Preconditions.checkNotNull(clock);
@@ -290,7 +307,7 @@ public class Streamer {
 		public Streamer build() {
 			Preconditions.checkNotNull(sink);
 			Preconditions.checkNotNull(source);
-			return new Streamer(source, sink, bufferSize, clock, discontinuityThreshold);
+			return new Streamer(source, sink, bufferSize, clock, discontinuityThreshold, maxTimestampLead);
 		}
 	}
 }
