@@ -29,6 +29,24 @@ public final class PesTimestamps {
 				&& payload.get(0) == 0 && payload.get(1) == 0 && payload.get(2) == 1;
 	}
 
+	/**
+	 * Returns true if the PES header has the optional fields that may hold a PTS and DTS.
+	 * Some stream types (program_stream_map, padding, private_stream_2, ECM, EMM, DSM-CC,
+	 * H.222.1 type E, program_stream_directory) have none: their bytes after the length are data.
+	 */
+	public static boolean hasHeaderFields(ByteBuffer payload) {
+		int streamId = payload.get(3) & 0xff;
+		return switch (streamId) {
+			case 0xBC, 0xBE, 0xBF, 0xF0, 0xF1, 0xF2, 0xF8, 0xFF -> false;
+			default -> true;
+		};
+	}
+
+	/** Returns true if the PES header carries a PTS. */
+	public static boolean hasPts(ByteBuffer payload) {
+		return hasHeaderFields(payload) && (ptsDtsFlags(payload) & 0x2) != 0;
+	}
+
 	/** Returns the PES header's PTS_DTS_flags: 2 for a PTS only, 3 for a PTS and a DTS. */
 	public static int ptsDtsFlags(ByteBuffer payload) {
 		return (payload.get(7) >> 6) & 0x3;
@@ -36,7 +54,7 @@ public final class PesTimestamps {
 
 	/** Returns true if the PES header carries a DTS that fits in the payload. */
 	public static boolean hasDts(ByteBuffer payload) {
-		return ptsDtsFlags(payload) == 0x3 && payload.limit() >= DTS_OFFSET + LENGTH;
+		return hasHeaderFields(payload) && ptsDtsFlags(payload) == 0x3 && payload.limit() >= DTS_OFFSET + LENGTH;
 	}
 
 	/**

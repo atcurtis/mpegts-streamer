@@ -210,4 +210,33 @@ public class StreamerTimingTest {
 		List<Sent> sent = run(source, null);
 		assertEquals(PACKETS_PER_COPY, sent.size());
 	}
+
+	@Test
+	public void stopDoesNotWaitOutASendTimeSleep() throws Exception {
+		// Time never advances and every sleep lasts 30 s: the streamer is stuck waiting for its second PCR.
+		OutputClock stuck = new OutputClock() {
+			@Override
+			public long nanoTime() {
+				return 0;
+			}
+
+			@Override
+			public void sleepNanos(long nanos) throws InterruptedException {
+				Thread.sleep(30_000);
+			}
+		};
+		FakeOutputClock unused = new FakeOutputClock(0);
+		CollectingSink sink = new CollectingSink(unused);
+		Streamer streamer = Streamer.builder().setSource(MTSSources.from(sample())).setSink(sink).setClock(stuck).build();
+		streamer.stream();
+		long deadline = System.nanoTime() + 5_000_000_000L;
+		while (sink.bytes.isEmpty() && System.nanoTime() < deadline) {
+			Thread.sleep(10);
+		}
+		assertTrue(!sink.bytes.isEmpty(), "streaming started");
+		Thread.sleep(200); // let the streaming thread reach its long sleep
+		int sentBeforeStop = sink.bytes.size();
+		org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), streamer::stop);
+		assertEquals(sentBeforeStop, sink.bytes.size(), "no packets sent after stop()");
+	}
 }

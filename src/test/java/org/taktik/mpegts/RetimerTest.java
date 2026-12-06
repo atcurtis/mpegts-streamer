@@ -141,11 +141,66 @@ public class RetimerTest {
 	@Test
 	public void unknownPidPassesThroughUnchanged() {
 		retimer.process(pcr(256, 5_000_000), 1000);
-		MTSPacket p = pes(600, 1000, null);
+		MTSPacket p = payload(600);
 		byte[] before = TestPackets.bytes(p);
 		Retimer.Scheduled s = only(retimer.process(p, 1000));
 		assertEquals(Retimer.NO_WAIT, s.sendAtTicks());
 		assertArrayEquals(before, TestPackets.bytes(s.packet()));
+	}
+
+	@Test
+	public void timedPacketsOnUnknownPidsAreDropped() {
+		// e.g. the next source's media arriving before its PAT/PMT: its clock is not ours.
+		retimer.process(pcr(256, 5_000_000), 1000);
+		assertTrue(retimer.process(pes(600, 1000, null), 1000).isEmpty());
+		assertTrue(retimer.process(pcr(601, 9_000_000), 1000).isEmpty());
+	}
+
+	@Test
+	public void laterProgramAnchorsAtNowNotAtStaleAnchor() {
+		retimer.process(pcrWithPes(256, 5_000_000, 20_000, null), 0);
+		long now = 100 * SECOND;
+		// The PMT moves the PCR to another PID: that program must re-anchor at now, not at time 0.
+		retimer.updateProgram(4096, 300, new int[] {256, 257});
+		Retimer.Scheduled s = only(retimer.process(pcr(300, 7_000_000), now));
+		assertEquals(now, s.sendAtTicks());
+	}
+
+	@Test
+	public void heldDropsWarnOncePerUnanchoredPeriod() {
+		ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(Retimer.class);
+		ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender = new ch.qos.logback.core.read.ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		try {
+			for (int i = 0; i < 20; i++) {
+				retimer.process(payload(257), 0);
+			}
+			long warnings = appender.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN).count();
+			assertEquals(1, warnings);
+		} finally {
+			logger.detachAppender(appender);
+		}
+	}
+
+	@Test
+	public void nullPidIsNeverAProgramPcrPid() {
+		// PCR_PID 0x1FFF means the program has no PCR; null packets must not be held for it.
+		retimer.updateProgram(4096, 0x1FFF, new int[] {256});
+		Retimer.Scheduled s = only(retimer.process(payload(0x1FFF), 0));
+		assertEquals(Retimer.NO_WAIT, s.sendAtTicks());
+	}
+
+	@Test
+	public void pesWithoutTimestampHeaderIsNotRewritten() {
+		retimer.process(pcr(256, 5_000_000), 1000);
+		// A padding stream (stream_id 0xBE) has no PES header fields; bytes 7-13 are data.
+		byte[] raw = TestPackets.bytes(pes(257, 120_000, 117_000L));
+		raw[7] = (byte) 0xbe;
+		byte[] expected = raw.clone();
+		MTSPacket p = new MTSPacket(java.nio.ByteBuffer.wrap(raw));
+		Retimer.Scheduled s = only(retimer.process(p, 1000));
+		assertArrayEquals(expected, TestPackets.bytes(s.packet()));
 	}
 
 	@Test
@@ -180,7 +235,7 @@ public class RetimerTest {
 		Retimer.Scheduled second = only(retimer.process(pcr(513, 987_000_000), 50));
 		assertEquals(90_000L * 300, first.sendAtTicks());
 		assertEquals(first.sendAtTicks(), second.sendAtTicks());
-		assertTrue(retimer.process(pes(257, 1, null), 60).get(0).sendAtTicks() == Retimer.NO_WAIT,
-				"old program's PID is no longer retimed");
+		assertTrue(retimer.process(pes(257, 1, null), 60).isEmpty(),
+				"a timed packet on the old program's PID is dropped, not sent on a foreign clock");
 	}
 }

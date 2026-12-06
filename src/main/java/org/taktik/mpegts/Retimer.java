@@ -28,6 +28,9 @@ final class Retimer {
 	/** {@link Scheduled#sendAtTicks()} of a packet that can be sent immediately. */
 	static final long NO_WAIT = Long.MIN_VALUE;
 
+	/** The null packet PID; as a PCR_PID it means the program has no PCR. */
+	private static final int NULL_PID = 0x1FFF;
+
 	/** A packet to send, and the output clock time (27 MHz ticks) to wait for first. */
 	record Scheduled(MTSPacket packet, long sendAtTicks) {
 	}
@@ -37,6 +40,7 @@ final class Retimer {
 		int[] esPids = new int[0];
 		Long offset;
 		long lastSourcePcr;
+		boolean warnedAboutDrops;
 		final ArrayDeque<MTSPacket> held = new ArrayDeque<>();
 	}
 
@@ -76,7 +80,9 @@ final class Retimer {
 			for (int pid : program.esPids) {
 				programsByPid.put(pid, program);
 			}
-			programsByPid.put(program.pcrPid, program);
+			if (program.pcrPid != NULL_PID) {
+				programsByPid.put(program.pcrPid, program);
+			}
 		}
 	}
 
@@ -90,6 +96,10 @@ final class Retimer {
 		}
 		Program program = programsByPid.get(packet.getPid());
 		if (program == null) {
+			if (hasTimestamps(packet)) {
+				// Its clock is not mapped onto ours (e.g. media before its PAT/PMT): drop it.
+				return Collections.emptyList();
+			}
 			return List.of(new Scheduled(packet, NO_WAIT));
 		}
 		MTSPacket.AdaptationField field = packet.getAdaptationField();
@@ -100,10 +110,12 @@ final class Retimer {
 			}
 			program.lastSourcePcr = sourcePcr;
 			if (program.offset == null) {
-				if (sharedAnchor == null) {
+				// Programs anchoring together share one anchor; one anchoring later starts afresh.
+				if (sharedAnchor == null || nowTicks - sharedAnchor > thresholdTicks) {
 					sharedAnchor = Math.max(nowTicks, latestSentTicks);
 				}
 				program.offset = sharedAnchor - sourcePcr;
+				program.warnedAboutDrops = false;
 			}
 			long sendAt = sourcePcr + program.offset;
 			List<Scheduled> out = new ArrayList<>(program.held.size() + 1);
@@ -119,8 +131,11 @@ final class Retimer {
 		if (program.offset == null) {
 			if (program.held.size() >= maxHeldPackets) {
 				program.held.removeFirst();
-				log.warn("Dropped a packet on PID {} waiting for its program's first PCR (PID {})",
-						packet.getPid(), program.pcrPid);
+				if (!program.warnedAboutDrops) {
+					program.warnedAboutDrops = true;
+					log.warn("Dropping packets on PID {} while waiting for its program's first PCR (PID {})",
+							packet.getPid(), program.pcrPid);
+				}
 			}
 			program.held.addLast(packet);
 			return Collections.emptyList();
@@ -149,6 +164,14 @@ final class Retimer {
 		sharedAnchor = null;
 	}
 
+	private static boolean hasTimestamps(MTSPacket packet) {
+		MTSPacket.AdaptationField field = packet.getAdaptationField();
+		if (field != null && field.isPcrFlag() && field.getPcr() != null) {
+			return true;
+		}
+		return PesTimestamps.isPesStart(packet) && PesTimestamps.hasPts(packet.getPayload());
+	}
+
 	private void rewrite(MTSPacket packet, long offset) {
 		MTSPacket.AdaptationField field = packet.getAdaptationField();
 		if (field != null && field.isPcrFlag() && field.getPcr() != null) {
@@ -156,7 +179,7 @@ final class Retimer {
 		}
 		if (PesTimestamps.isPesStart(packet)) {
 			ByteBuffer payload = packet.getPayload();
-			if ((PesTimestamps.ptsDtsFlags(payload) & 0x2) != 0) {
+			if (PesTimestamps.hasPts(payload)) {
 				PesTimestamps.shift(payload, offset / 300);
 				latestSentTicks = Math.max(latestSentTicks, PesTimestamps.read(payload, PesTimestamps.PTS_OFFSET) * 300);
 				if (PesTimestamps.hasDts(payload)) {

@@ -78,6 +78,8 @@ public class Streamer {
 	public void stop() {
 		streamingShouldStop = true;
 		buffer.clear();
+		// Wake the streaming thread if it is waiting for a packet's send time.
+		streamingThread.interrupt();
 		try {
 			bufferingThread.join();
 			streamingThread.join();
@@ -121,6 +123,9 @@ public class Streamer {
 			for (Retimer.Scheduled scheduled : retimer.process(packet, ticksNow())) {
 				if (scheduled.sendAtTicks() != Retimer.NO_WAIT) {
 					sleepUntil(scheduled.sendAtTicks());
+				}
+				if (streamingShouldStop) {
+					break;
 				}
 				try {
 					sink.send(scheduled.packet());
@@ -181,7 +186,9 @@ public class Streamer {
 			try {
 				clock.sleepNanos((remaining * 1000 + 26) / 27);
 			} catch (InterruptedException e) {
-				log.warn("Streaming sleep interrupted!");
+				if (!streamingShouldStop) {
+					log.warn("Streaming sleep interrupted!");
+				}
 			}
 		}
 	}
