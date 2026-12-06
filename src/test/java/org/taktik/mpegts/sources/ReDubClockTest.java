@@ -26,6 +26,17 @@ public class ReDubClockTest {
 	}
 
 	@Test
+	public void shiftMovesTheMapLater() {
+		ReDubClock clock = new ReDubClock();
+		clock.observe(1_000, false);
+		clock.anchor(1_000, 50);
+		clock.shift(7);
+		assertEquals(57, clock.toElapsed(1_000));
+		assertEquals(1_000, clock.toSource(57));
+		assertEquals(57, clock.latestElapsed());
+	}
+
+	@Test
 	public void backwardsIsAJump() {
 		ReDubClock clock = new ReDubClock();
 		clock.observe(5_000_000, false);

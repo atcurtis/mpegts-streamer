@@ -699,6 +699,37 @@ public class ReDubSourceTest {
 	}
 
 	/**
+	 * The video's PES have a DTS two frames before their PTS, so the loop's first frame decodes two
+	 * frames before its PCR's PTS. As the Streamer's Retimer requires, the carry-on leaves the last frame
+	 * before the loop (by its PTS) one frame step, and the first frame after it (by its DTS) follows
+	 * that: 22 frames, not the 20 the PCRs alone give. The audio carries on in that timebase.
+	 */
+	@Test
+	public void videoJumpLeavesRoomForTheLastFrame() throws Exception {
+		long dtsLead = 2 * ReDubStreams.FRAME / 300;
+		List<MTSPacket> out = drain(looped(ReDubStreams.video(1, 20, new int[1], dtsLead), 2),
+				ReDubStreams.audio(1, 60, AUDIO_PCR));
+		assertAudioTimebaseSwitchesAtTheMark(out, ptsOn(drain(ReDubStreams.audio(1, 60, AUDIO_PCR)), 0x101),
+				audioPids(out, 1).get(0), 22 * ReDubStreams.FRAME);
+	}
+
+	/**
+	 * After a splice, video programme 2 sends PCRs but never a frame. Audio waits for each programme's
+	 * first frame after a jump, but not for good: a second on, it goes, to both programmes.
+	 */
+	@Test
+	public void programmeWithNoFrameAfterAJumpDoesNotHoldTheAudio() throws Exception {
+		MTSSource video = spliced(ReDubStreams.video(2, 20), ReDubStreams.video(2, 100, new int[] {0, 1000}, 0));
+		List<MTSPacket> out = drain(video, ReDubStreams.audio(1, 200, AUDIO_PCR));
+		int mark = marked(out).get(1);
+		for (int pid : audioPids(out, 2)) {
+			long after = pesStarts(out, pid).stream().filter(n -> n > mark).count();
+			assertTrue(after > 10, "PID " + pid + ": " + after + " PES after the splice");
+		}
+		assertEquals(1, warnings().stream().filter(w -> w.contains("no frame")).count(), warnings().toString());
+	}
+
+	/**
 	 * Two video programmes whose PCRs start and end apart, as in a real multi-programme file: programme
 	 * 1's run from frame 1 to 19, programme 2's from frame 0 to 16. Looped 40 times under one audio
 	 * programme. The programmes share one elapsed-time line, so each copy of the audio keeps its

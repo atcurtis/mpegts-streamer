@@ -47,6 +47,10 @@ public class ReDubStreamerTest {
 		final Map<Integer, Integer> counts = new TreeMap<>();
 		final Map<Integer, Integer> checked = new TreeMap<>();
 		final List<String> failures = new ArrayList<>();
+		/** The ADTS frames of each audio PID's latest PES, or null if it isn't ADTS. */
+		final Map<Integer, AdtsCounter> adts = new HashMap<>();
+		/** Audio PES that don't start where the PES before them ends (± 1 tick): a gap or an overlap. */
+		final List<String> gaps = new ArrayList<>();
 
 		@Override
 		public void send(MTSPacket packet) {
@@ -67,9 +71,20 @@ public class ReDubStreamerTest {
 			}
 			Long pts = TestPackets.readPts(packet);
 			if (pts == null || !PesTimestamps.isPesStart(packet)) {
+				AdtsCounter counter = adts.get(pid);
+				if (counter != null && !counter.accept(packet)) {
+					adts.put(pid, null);
+				}
 				return;
 			}
 			Long before = lastPts.put(pid, pts);
+			AdtsCounter ended = adts.put(pid, AdtsCounter.forPesStart(packet));
+			if (before != null && ended != null && ended.ticks() > 0) {
+				long gap = modularDifference(pts, before) - ended.ticks() / 300;
+				if (Math.abs(gap) > 1) {
+					gaps.add("PID " + pid + ": PTS " + pts + " is " + gap + " ticks after the PES before it ends");
+				}
+			}
 			if (before != null && modularDifference(pts, before) < 0) {
 				failures.add("PID " + pid + ": PTS back from " + before + " to " + pts);
 			}
@@ -167,6 +182,8 @@ public class ReDubStreamerTest {
 		assertTrue(span > 32 * 27_000_000L, "the output is only " + span / 27_000_000.0 + " s long");
 		assertEquals(2, sink.pmts.size());
 		assertWellFormed(sink, 2);
+		// The audio plays on unbroken through the video's loops and the audio's splice.
+		assertTrue(sink.gaps.isEmpty(), () -> sink.gaps.size() + " gaps, first: " + sink.gaps.get(0));
 	}
 
 	@Test

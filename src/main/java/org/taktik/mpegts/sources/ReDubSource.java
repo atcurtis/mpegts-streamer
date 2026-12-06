@@ -44,9 +44,15 @@ import org.taktik.mpegts.StreamTypes;
  * beyond that. The output ends as soon as either input ends.
  *
  * <p>Jumps on either input (a source start, a PCR discontinuity_indicator, or a PCR that goes back
- * or leaps forward more than {@link ReDubClock#JUMP_TICKS}) are absorbed. At a video jump the clock
- * carries on one PCR interval after its last PCR, the video's source-start flags pass through, and
- * no audio goes out from the jump until the packet that marks it has. At an audio jump the
+ * or leaps forward more than {@link ReDubClock#JUMP_TICKS}) are absorbed. At a video jump the video's
+ * programmes stay on one elapsed-time line: the first of its clocks to re-base carries the line on one
+ * PCR interval after the latest PCR of any, and the others join it where it is when their own PCR
+ * comes. The line then moves on further if need be, so that each programme's first frame after the
+ * jump comes at least one frame step after its last frame before it (by the later of PTS and DTS),
+ * as the Streamer's Retimer requires: it then has no cause to push the picture, or the audio with it.
+ * The video's source-start flags pass through. No audio goes out from the jump until the packet that
+ * marks it has, nor until every receiving programme's clock has re-based and every programme's first
+ * frame has been read (or the line has run on a second without them). At an audio jump the
  * programme's audio is held until its next PES, which then plays at the end of the audio sent before
  * the jump; the audio input's source-start flags are not passed on.
  *
@@ -95,6 +101,14 @@ public class ReDubSource implements MTSSource {
 	private Set<ReDubClock> videoFollowing;
 	/** Video clocks re-based in the jump under way (or the last one). */
 	private Set<ReDubClock> videoRebased;
+	/** A source start opened a jump that no clock has re-based yet. */
+	private boolean jumpMarked;
+	/** Where the jump under way re-based the line (elapsed); Long.MAX_VALUE if none. */
+	private long jumpAt;
+	/** Per video programme (PAT position): where its frames end, for the next jump. */
+	private Map<Integer, FrameLine> frameLines;
+	/** Video programmes whose first frame after the jump under way is still to be read: audio waits. */
+	private Set<Integer> framesAwaited;
 	/** Audio clocks re-based at a source start, whose next PCR is not a jump of its own. */
 	private Set<ReDubClock> audioFlagged;
 	/**
@@ -139,6 +153,10 @@ public class ReDubSource implements MTSSource {
 		videoAwaiting = new HashSet<>();
 		videoFollowing = new HashSet<>();
 		videoRebased = new HashSet<>();
+		jumpMarked = false;
+		jumpAt = Long.MAX_VALUE;
+		frameLines = new HashMap<>();
+		framesAwaited = new HashSet<>();
 		audioFlagged = new HashSet<>();
 		rebasing = new HashMap<>();
 		audioEnds = new HashMap<>();
@@ -172,12 +190,12 @@ public class ReDubSource implements MTSSource {
 
 	/**
 	 * Audio stamped from a video jump on must not go out before the packet that marks the jump: the
-	 * Streamer's Retimer re-anchors there. So audio waits from a source start until every receiving
-	 * clock's next PCR is read, while the mark waits for a video packet to carry it, and while a PCR
-	 * that jumped is still to go out.
+	 * Streamer's Retimer re-anchors there. So audio waits from a jump until every receiving clock's next
+	 * PCR, and every programme's first frame, is read (the line may still move until then), while the
+	 * mark waits for a video packet to carry it, and while a PCR that jumped is still to go out.
 	 */
 	private boolean audioMayGo() {
-		return videoAwaiting.isEmpty() && !pendingSourceStart && !video.held.peekFirst().jump;
+		return videoAwaiting.isEmpty() && framesAwaited.isEmpty() && !pendingSourceStart && !video.held.peekFirst().jump;
 	}
 
 	private MTSPacket end() {
@@ -234,6 +252,7 @@ public class ReDubSource implements MTSSource {
 			videoAwaiting.removeAll(gone);
 			videoFlagged.removeAll(gone);
 			videoFollowing.removeAll(gone);
+			framesAwaited.removeIf(r -> r >= video.programmes.size());
 		}
 		// What becomes of the packet is decided by the tables as of this packet: a PMT applies from itself on.
 		if (video.tablesKnown()) {
@@ -271,6 +290,7 @@ public class ReDubSource implements MTSSource {
 			}
 			videoAwaiting.remove(clock);
 			video.notePcr(clock, pcr);
+			giveUpWaiting();
 		}
 		entry.pcrs = video.pcrs;
 		// A frame: a PES start on one of a programme's video streams.
@@ -285,6 +305,7 @@ public class ReDubSource implements MTSSource {
 						if (!ready) {
 							video.firsts.putIfAbsent(i, entry);
 						}
+						frame(i, packet);
 					}
 					break;
 				}
@@ -295,18 +316,32 @@ public class ReDubSource implements MTSSource {
 
 	/**
 	 * Re-bases a video clock whose PCR jumped, or a new one, so that the input's programmes stay on one
-	 * elapsed-time line. The first of the input's clocks to re-base carries the line on one PCR interval
-	 * after its latest PCR ({@code carryOn}); the others, as they follow, join it where it then is
-	 * ({@code elapsed}), as at the start.
+	 * elapsed-time line. The first of the input's clocks to re-base opens a jump and carries the line on
+	 * one PCR interval after the latest PCR of any ({@code carryOn}); the others, and new clocks while
+	 * the jump is under way, join it where it then is ({@code elapsed}), as at the start.
 	 */
 	private void rebase(ReDubClock clock, long pcr, boolean isNew, long carryOn, long elapsed) {
-		if (!videoRebased.isEmpty() && (isNew || videoFollowing.remove(clock))) {
+		boolean underWay = jumpMarked || !videoFollowing.isEmpty() || !framesAwaited.isEmpty() || !videoAwaiting.isEmpty();
+		if (!videoRebased.isEmpty() && (videoFollowing.remove(clock) || (isNew && underWay))) {
 			clock.anchor(pcr, elapsed);
 		} else {
-			openJump(clock);
+			if (jumpMarked) {
+				videoFollowing.remove(clock); // the source start opened the jump
+			} else {
+				openJump(clock);
+			}
+			jumpMarked = false;
 			clock.anchor(pcr, carryOn);
+			jumpAt = carryOn;
 		}
 		videoRebased.add(clock);
+		// Frames that came before their clock's PCR can be placed now.
+		for (int r : new ArrayList<>(framesAwaited)) {
+			FrameLine line = frameLines.get(r);
+			if (line.first != null && line.first.clock == clock) {
+				settle(r, line);
+			}
+		}
 	}
 
 	/**
@@ -317,12 +352,23 @@ public class ReDubSource implements MTSSource {
 	private void openJump(ReDubClock opener) {
 		videoRebased.clear();
 		videoFollowing.clear();
+		framesAwaited.clear();
+		jumpMarked = false;
+		jumpAt = Long.MAX_VALUE;
 		if (video.programmes == null) {
 			return;
 		}
 		for (int r = 0; r < video.programmes.size(); r++) {
 			ReDubClock clock = video.programmeClock(r);
-			if (clock == null || clock == opener || !clock.anchored()) {
+			if (clock == null || !clock.anchored()) {
+				continue;
+			}
+			FrameLine line = frameLines.get(r);
+			if (line != null && line.lastElapsed != Long.MIN_VALUE) {
+				line.first = null;
+				framesAwaited.add(r);
+			}
+			if (clock == opener) {
 				continue;
 			}
 			videoFollowing.add(clock);
@@ -330,6 +376,78 @@ public class ReDubSource implements MTSSource {
 				videoAwaiting.add(clock);
 			}
 		}
+		// Opened by a source start: the first clock to re-base opens nothing more. (None anchored yet: no jump.)
+		jumpMarked = opener == null && !videoFollowing.isEmpty();
+	}
+
+	/**
+	 * A frame of video programme {@code r}. The first after a jump moves the line on, if need be, so
+	 * that it comes no earlier than the frame before the jump (by its PTS or DTS, whichever is later)
+	 * plus one frame step: the Streamer's Retimer requires as much, and would otherwise push the
+	 * programme, and the audio with it, forward.
+	 */
+	private void frame(int r, MTSPacket packet) {
+		ReDubClock clock = video.programmeClock(r);
+		if (clock == null || !clock.anchored()) {
+			return;
+		}
+		FrameLine line = frameLines.computeIfAbsent(r, k -> new FrameLine());
+		FrameTimes times = FrameTimes.of(packet, clock);
+		if (videoFollowing.contains(clock)) {
+			// After the jump began, before its clock re-based: placed once it has.
+			if (framesAwaited.contains(r) && line.first == null) {
+				line.first = times;
+			}
+			return;
+		}
+		if (framesAwaited.contains(r)) {
+			if (line.first == null) {
+				line.first = times;
+			}
+			settle(r, line);
+		}
+		line.add(times);
+	}
+
+	/** Programme {@code r}'s first frame after the jump, on a re-based clock: moves the line on if need be. */
+	private void settle(int r, FrameLine line) {
+		framesAwaited.remove(r);
+		FrameTimes first = line.first;
+		line.first = null;
+		// As the Retimer reckons it: the last frame lasts one step (at least a 90 kHz tick).
+		long shortfall = line.lastElapsed + Math.max(line.step, 300) - first.clock.toElapsed(first.earliest27);
+		if (shortfall > 0) {
+			// The input's line moves on as one: every clock re-based so far, and the frames placed on it.
+			for (ReDubClock clock : videoRebased) {
+				clock.shift(shortfall);
+			}
+			for (Map.Entry<Integer, FrameLine> e : frameLines.entrySet()) {
+				FrameLine other = e.getValue();
+				if (other != line && other.lastElapsed != Long.MIN_VALUE && videoRebased.contains(other.clock)
+						&& !framesAwaited.contains(e.getKey())) {
+					other.lastElapsed += shortfall;
+				}
+			}
+			jumpAt += shortfall;
+		}
+		line.lastElapsed = Long.MIN_VALUE;
+		line.lastDecode27 = Long.MIN_VALUE; // no step across the jump
+		line.add(first);
+	}
+
+	/**
+	 * A programme that never sends its frame, or a clock its PCR, must not hold the audio for good: once
+	 * the line has run on a second past the jump, the audio goes.
+	 */
+	private void giveUpWaiting() {
+		if ((framesAwaited.isEmpty() && videoAwaiting.isEmpty()) || jumpAt == Long.MAX_VALUE
+				|| videoElapsed() - jumpAt <= ReDubClock.JUMP_TICKS) {
+			return;
+		}
+		warnOnce("Some video programme sent no frame or PCR within a second of a jump; its audio goes on regardless");
+		framesAwaited.clear();
+		videoAwaiting.clear();
+		videoFollowing.clear();
 	}
 
 	/** One PCR interval after the latest PCR of any video clock, or 0. */
@@ -993,6 +1111,45 @@ public class ReDubSource implements MTSSource {
 			}
 			long ticks = adts != null ? adts.ticks() : 0;
 			return lastPts27 + (ticks > 0 ? ticks : smallestStep);
+		}
+	}
+
+	/** A frame's timestamps (27 MHz, source time), and the clock they are on. */
+	private record FrameTimes(long earliest27, long latest27, long decode27, ReDubClock clock) {
+		/** Requires a PES start with a PTS. */
+		static FrameTimes of(MTSPacket packet, ReDubClock clock) {
+			ByteBuffer payload = packet.getPayload();
+			long pts = PesTimestamps.read(payload, PesTimestamps.PTS_OFFSET) * 300;
+			long dts = PesTimestamps.hasDts(payload) ? PesTimestamps.read(payload, PesTimestamps.DTS_OFFSET) * 300 : pts;
+			return new FrameTimes(Math.min(pts, dts), Math.max(pts, dts), dts, clock);
+		}
+	}
+
+	/**
+	 * Where one video programme's frames end, as the Retimer reckons it: the latest PTS/DTS on the
+	 * current line, and the smallest step between decode times (one frame).
+	 */
+	private static final class FrameLine {
+		/** Elapsed; Long.MIN_VALUE if none since the last jump. */
+		long lastElapsed = Long.MIN_VALUE;
+		/** The clock of the latest frame. */
+		ReDubClock clock;
+		long lastDecode27 = Long.MIN_VALUE;
+		/** 0 until measured. */
+		long step;
+		/** The first frame after the jump under way, if read before it was placed. */
+		FrameTimes first;
+
+		void add(FrameTimes frame) {
+			lastElapsed = Math.max(lastElapsed, frame.clock().toElapsed(frame.latest27()));
+			clock = frame.clock();
+			if (lastDecode27 != Long.MIN_VALUE) {
+				long d = frame.decode27() - lastDecode27;
+				if (d > 0 && d <= ReDubClock.JUMP_TICKS && (step == 0 || d < step)) {
+					step = d;
+				}
+			}
+			lastDecode27 = frame.decode27();
 		}
 	}
 

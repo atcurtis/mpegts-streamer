@@ -61,8 +61,19 @@ time. The ADTS frame counter moves out of `Retimer` so both can use it.
   whenever the rewritten section's bytes change.
 - **Elapsed origin:** a video clock's first PCR maps to the current elapsed time. That is the
   latest elapsed of any anchored video clock, or 0 for the first.
-- **A video jump:** the new PCR maps to that clock's last PCR elapsed time plus its last PCR
-  interval (at least 1 tick).
+- **A video jump** *(revised in the final fix wave; the first rule, "that clock's last PCR
+  elapsed time plus its last PCR interval", re-based each clock on its own and let the programmes
+  of a multi-programme video drift apart at every loop)*: the video input's programmes stay on one
+  elapsed-time line, as the spec requires.
+  - The first of the input's clocks to re-base opens the jump: its new PCR maps to the latest PCR
+    elapsed time of any video clock plus that clock's last PCR interval (at least 1 tick).
+  - Every other clock anchored when the jump opened, and any new clock while it is under way, maps
+    its first PCR after the jump to the elapsed time current when that PCR comes (as at the start).
+  - The line then moves on as one, if need be, so that each programme's first frame after the jump
+    (by the earlier of PTS and DTS) comes no earlier than its last frame before it (by the later)
+    plus its smallest decode step: the Streamer's Retimer's rule, so it adds no gap.
+  - Audio waits until every receiving clock has re-based and every programme's first frame has
+    been read, or the line has run on 1 s past the jump.
 - **An audio jump:** the clock is re-anchored at the programme's next audio PES, so that its PTS
   maps to the end of the last audio sent for that programme. The end is the largest
   PTS + duration over its streams, the duration being ADTS frames or, failing that, the smallest
@@ -363,7 +374,7 @@ time. The ADTS frame counter moves out of `Retimer` so both can use it.
     both is the later of the two streams' ends.
 - [ ] **Step 2: Run** `mvn -B test -Dtest=ReDubSourceTest`. Expected: the four new tests fail.
 - [ ] **Step 3: Implement**, as the "Decisions" section says:
-  - video jump: re-anchor at the last elapsed time plus the last interval, and pass the flag on
+  - video jump: re-anchor as the "Decisions" section says (one line per input), and pass the flag on
     (moving it to the next sent video packet if its own packet is dropped);
   - audio jump: unanchor, hold that programme's audio until its next PES, then anchor so its PTS
     maps to the programme's audio end;

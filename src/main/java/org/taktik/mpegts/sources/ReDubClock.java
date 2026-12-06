@@ -49,6 +49,11 @@ final class ReDubClock {
 		anchored = true;
 	}
 
+	/** Moves the map {@code ticks} later in elapsed time. Requires {@link #anchored()}. */
+	void shift(long ticks) {
+		offset += ticks;
+	}
+
 	/** Drops the offset but keeps the observed PCR history. */
 	void unanchor() {
 		anchored = false;
