@@ -331,6 +331,141 @@ public class RetimerTest {
 		assertEquals(latestSent / 300 + 1, readPts(firstFrame), "the first new frame directly follows the last");
 	}
 
+	private List<String> warnings() {
+		return logged.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+				.map(ILoggingEvent::getFormattedMessage).toList();
+	}
+
+	/** Video and audio at 1 s, then a splice whose look-ahead holds only the new source's first frame. */
+	private void spliceWithShortLookAhead(long sourcePcr) {
+		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
+		only(retimer.process(pes(257, 90_000, null), 0));
+		MTSPacket splice = pcr(256, sourcePcr);
+		splice.setSourceStart(true);
+		only(retimer.process(splice, 10, List.of(pes(256, sourcePcr / 300 + 45_000, null))));
+	}
+
+	@Test
+	public void lookAheadThatRunsOutBeforeAStreamIsFoundWarns() {
+		spliceWithShortLookAhead(90_000_000);
+		List<String> warnings = warnings();
+		assertEquals(1, warnings.size(), warnings.toString());
+		assertTrue(warnings.get(0).contains("PID 257"), warnings.get(0));
+		assertTrue(warnings.get(0).contains("1 packet"), warnings.get(0));
+	}
+
+	@Test
+	public void lookAheadRunningOutWarnsOnlyOnce() {
+		spliceWithShortLookAhead(90_000_000);
+		MTSPacket splice = pcr(256, 180_000_000);
+		splice.setSourceStart(true);
+		only(retimer.process(splice, 20, List.of(pes(256, 180_000_000 / 300 + 45_000, null))));
+		assertEquals(1, warnings().size(), warnings().toString());
+	}
+
+	@Test
+	public void streamMissingFromAWholeSecondOfLookAheadDoesNotWarn() {
+		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
+		only(retimer.process(pes(257, 90_000, null), 0));
+		MTSPacket splice = pcr(256, 90_000_000);
+		splice.setSourceStart(true);
+		List<MTSPacket> ahead = List.of(pes(256, 90_000_000 / 300 + 45_000, null),
+				pcr(256, 90_000_000 + SECOND + FORTY_MS), pes(257, 90_000_000 / 300 + 99_000, null));
+		only(retimer.process(splice, 10, ahead));
+		assertEquals(List.of(), warnings(), "the look-ahead covered the whole second the Retimer searches");
+	}
+
+	/** AAC frames of 1024 samples at 44.1 kHz. */
+	private static long aacTicks(int frames) {
+		return frames * 1024L * SECOND / 44_100;
+	}
+
+	/**
+	 * An audio PES of ADTS frames (44.1 kHz, one raw data block each) of {@code frameBytes} bytes,
+	 * split into TS packets. With 167-byte frames the second frame's header straddles two packets.
+	 */
+	private static List<MTSPacket> adtsPes(int pid, long pts, int frames, int frameBytes) {
+		java.io.ByteArrayOutputStream pes = new java.io.ByteArrayOutputStream();
+		byte[] header = {0, 0, 1, (byte) 0xc0, 0, 0, (byte) 0x80, (byte) 0x80, 5, 0, 0, 0, 0, 0};
+		header[9] = (byte) (0x21 | ((pts >> 29) & 0x0e));
+		header[10] = (byte) (pts >> 22);
+		header[11] = (byte) (((pts >> 14) & 0xfe) | 1);
+		header[12] = (byte) (pts >> 7);
+		header[13] = (byte) (((pts << 1) & 0xfe) | 1);
+		pes.writeBytes(header);
+		for (int f = 0; f < frames; f++) {
+			byte[] frame = new byte[frameBytes];
+			frame[0] = (byte) 0xff;
+			frame[1] = (byte) 0xf1; // MPEG-4, layer 0, no CRC
+			frame[2] = (byte) (0x40 | (4 << 2)); // AAC LC, 44.1 kHz
+			frame[3] = (byte) (0x80 | ((frameBytes >> 11) & 3)); // 2 channels
+			frame[4] = (byte) (frameBytes >> 3);
+			frame[5] = (byte) (((frameBytes & 7) << 5) | 0x1f);
+			frame[6] = (byte) 0xfc; // one raw data block
+			pes.writeBytes(frame);
+		}
+		byte[] bytes = pes.toByteArray();
+		List<MTSPacket> packets = new java.util.ArrayList<>();
+		for (int o = 0; o < bytes.length; o += 184) {
+			int n = Math.min(184, bytes.length - o);
+			byte[] p = new byte[188];
+			java.util.Arrays.fill(p, (byte) 0xff);
+			p[0] = 0x47;
+			p[1] = (byte) ((o == 0 ? 0x40 : 0) | ((pid >> 8) & 0x1f));
+			p[2] = (byte) pid;
+			int start = 4;
+			if (n < 184) {
+				p[3] = 0x30;
+				p[4] = (byte) (183 - n);
+				if (183 - n > 0) {
+					p[5] = 0;
+				}
+				start = 188 - n;
+			} else {
+				p[3] = 0x10;
+			}
+			System.arraycopy(bytes, o, p, start, n);
+			packets.add(new MTSPacket(java.nio.ByteBuffer.wrap(p)));
+		}
+		return packets;
+	}
+
+	@Test
+	public void spliceFollowsTheEndOfAShortLastAacPes() {
+		long start = 5 * SECOND; // the source's clock maps onto the output's 5 s later
+		only(retimer.process(pcrWithPes(256, 0, 90_000, null), start)); // video at 1 s
+		long pts = 90_000;
+		long lastPts = 0;
+		for (int frames : new int[] {16, 16, 5}) { // ffmpeg's 16 frames a PES, the last one short
+			for (MTSPacket p : adtsPes(257, pts, frames, 167)) {
+				retimer.process(p, start);
+			}
+			lastPts = pts;
+			pts += aacTicks(frames) / 300;
+		}
+		MTSPacket splice = pcr(256, 90_000_000);
+		splice.setSourceStart(true);
+		long lead = SECOND / 10;
+		List<MTSPacket> ahead = List.of(
+				pes(256, (90_000_000 + lead) / 300, null),
+				adtsPes(257, (90_000_000 + lead) / 300, 16, 167).get(0));
+		Retimer.Scheduled s = only(retimer.process(splice, start + 10, ahead));
+		assertEquals(start + lastPts * 300 + aacTicks(5) - lead, s.sendAtTicks(),
+				"the new audio follows the 5 frames of the last PES, not a whole 16-frame step");
+	}
+
+	@Test
+	public void streamThatIsNotAdtsKeepsThePesStep() {
+		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
+		only(retimer.process(pes(257, 90_000, null), 0));
+		only(retimer.process(pes(257, 90_000 + 9_000, null), 0)); // 0.1 s steps, contents unknown
+		MTSPacket splice = pcr(256, 90_000_000);
+		splice.setSourceStart(true);
+		List<MTSPacket> ahead = List.of(pes(256, 90_000_000 / 300, null), pes(257, 90_000_000 / 300, null));
+		Retimer.Scheduled s = only(retimer.process(splice, 10, ahead));
+		assertEquals((90_000 + 9_000) * 300L + SECOND / 10, s.sendAtTicks());
+	}
+
 	@Test
 	public void newProgramsAfterSpliceShareAnchor() {
 		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
