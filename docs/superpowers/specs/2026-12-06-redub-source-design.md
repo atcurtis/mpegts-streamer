@@ -39,6 +39,8 @@ inputs with the existing sources (`ProgMTSSource`, `LoopingMTSSource`, `MTSBuffe
   that runs past the last video frame at a splice. ReDubSource sends its audio ahead of play time,
   so at every video jump the trimmer would cut the soundtrack, leaving a gap about as long as that
   lead. ReDubSource's Javadoc says to leave trimming off, and its tests and the manual test do.
+  This may be revisited: making it work means ReDubSource holding audio back before a video
+  jump it sees coming, or the trimmer learning to leave redubbed audio alone.
 - Audio carried as private data (stream type `0x06`, e.g. AC-3 in DVB): it is not recognised as
   audio on either input. The video input's `0x06` streams pass through; the audio input's are not
   used. This matches `StreamTypes.isAudio`.
