@@ -137,10 +137,17 @@ final class VariantSegmenter {
 
 	/** Completes the open segment and ends the playlist. */
 	void close() {
+		close(true);
+	}
+
+	/** Completes the open segment, and ends the playlist if {@code end}; otherwise it is left open to continue. */
+	void close(boolean end) {
 		if (open != null) {
 			closeSegment(null);
 		}
-		playlist.end();
+		if (end) {
+			playlist.end();
+		}
 		writePlaylist();
 	}
 

@@ -375,6 +375,63 @@ public class HLSSinkTest {
 	}
 
 	@Test
+	public void appendModeLeavesThePlaylistsOpenAtClose() throws Exception {
+		Driver driver = started(twoVariants().append(true).build(), 0, 1, PMT1, 2, PMT2);
+		driver.frames(0, 2 * TWO_S, false);
+		driver.sink.close();
+		for (String name : List.of("out_0.m3u8", "out_1.m3u8", "subs.m3u8")) {
+			assertFalse(read(name).contains("#EXT-X-ENDLIST"), read(name));
+		}
+		assertTrue(read("out_0.m3u8").contains("out_0_2.ts"), "the open segment is still completed: " + read("out_0.m3u8"));
+	}
+
+	@Test
+	public void appendModeContinuesTheLastRunsPlaylists() throws Exception {
+		Driver first = started(twoVariants().playlistSize(10).append(true).build(), 0, 1, PMT1, 2, PMT2);
+		first.frames(0, 2 * TWO_S, false);
+		first.sink.close(); // segments 0-2
+
+		Driver second = started(twoVariants().playlistSize(10).append(true).build(), 0, 1, PMT1, 2, PMT2);
+		second.frames(0, TWO_S, false);
+		second.sink.close();
+		String text = read("out_0.m3u8");
+		assertTrue(text.contains("#EXT-X-MEDIA-SEQUENCE:0\n") && text.contains("out_0_0.ts"), text);
+		assertTrue(text.matches("(?s).*out_0_2\\.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:[^\n]*\n#EXTINF:[^\n]*\nout_0_3\\.ts\n.*"), text);
+		assertFalse(text.contains("#EXT-X-ENDLIST"), text);
+	}
+
+	@Test
+	public void appendModeContinuesEvenAFinishedPlaylist() throws Exception {
+		Driver first = started(twoVariants().playlistSize(10).build(), 0, 1, PMT1, 2, PMT2);
+		first.frames(0, 2 * TWO_S, false);
+		first.sink.close();
+		assertTrue(read("out_0.m3u8").contains("#EXT-X-ENDLIST"), read("out_0.m3u8"));
+
+		Driver second = started(twoVariants().playlistSize(10).append(true).build(), 0, 1, PMT1, 2, PMT2);
+		second.frames(0, TWO_S, false);
+		second.sink.close();
+		String text = read("out_0.m3u8");
+		assertTrue(text.contains("out_0_0.ts") && text.contains("out_0_3.ts"), text);
+		assertFalse(text.contains("#EXT-X-ENDLIST"), text);
+	}
+
+	@Test
+	public void withoutAppendAFinishedRunIsReplaced() throws Exception {
+		Driver first = started(twoVariants().playlistSize(10).build(), 0, 1, PMT1, 2, PMT2);
+		first.frames(0, 2 * TWO_S, false);
+		first.sink.close();
+
+		Driver second = started(twoVariants().playlistSize(10).build(), 0, 1, PMT1, 2, PMT2);
+		second.frames(0, TWO_S, false);
+		second.sink.close();
+		String text = read("out_0.m3u8");
+		assertTrue(text.contains("out_0_0.ts") && !text.contains("out_0_2.ts"), "numbering starts again: " + text);
+		assertFalse(text.contains("#EXT-X-DISCONTINUITY\n"), text);
+		assertTrue(text.contains("#EXT-X-ENDLIST"), text);
+		assertFalse(Files.exists(dir.resolve("out_0_2.ts")), "the finished run's segments are gone");
+	}
+
+	@Test
 	public void freshStartDeletesLeftovers() throws Exception {
 		for (String name : List.of("out_7_3.ts", "out_7.m3u8", "subs_9.vtt", "subs.m3u8", "master.m3u8", "notes.txt")) {
 			Files.writeString(dir.resolve(name), "x");

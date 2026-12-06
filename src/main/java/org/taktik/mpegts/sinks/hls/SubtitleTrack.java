@@ -79,6 +79,11 @@ final class SubtitleTrack {
 	 *                  last output time seen
 	 */
 	synchronized void close(long endPts90k) {
+		close(endPts90k, true);
+	}
+
+	/** As {@link #close(long)}, ending the playlist only if {@code endPlaylist}; otherwise it is left open to continue. */
+	synchronized void close(long endPts90k, boolean endPlaylist) {
 		if (open != null) {
 			long end = endPts90k >= 0 ? endPts90k : lastOutputTime;
 			pending.addLast(new Interval(open.sequence(), open.start(), Math.max(open.start(), end), open.discontinuity()));
@@ -87,7 +92,9 @@ final class SubtitleTrack {
 		while (!pending.isEmpty()) {
 			write(pending.removeFirst());
 		}
-		playlist.end();
+		if (endPlaylist) {
+			playlist.end();
+		}
 		writePlaylist();
 	}
 

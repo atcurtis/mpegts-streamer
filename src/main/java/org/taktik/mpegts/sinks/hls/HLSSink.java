@@ -36,6 +36,11 @@ import org.taktik.mpegts.sinks.VTTCue;
  * Publishes the stream as live adaptive HLS: one variant per declared program, each cut into
  * {@code .ts} segments at its own key frames, plus an optional WebVTT subtitle track.
  *
+ * <p>Playlists left in the output directory by a run that died are continued, after a
+ * discontinuity; ones a run finished with {@code #EXT-X-ENDLIST} are replaced, unless the sink is in
+ * {@linkplain Builder#append(boolean) append mode}, which continues them too and leaves them open at
+ * close.
+ *
  * <p>Packets are repackaged, not re-muxed. {@link #addCue} may be called from any thread; every
  * other method from the streaming thread.
  */
@@ -63,6 +68,8 @@ public final class HLSSink implements MTSSink {
 	private final String subtitleName;
 	/** Re-anchors whose timestamps continue with at most this gap aren't marked; null: all are. */
 	private final Duration maxSeamlessGap;
+	/** Continue the playlists found at start, finished or not, and leave them open at close. */
+	private final boolean append;
 	/** Indexed by variant: its program's streams (PID and type) as of its last PMT, or null. */
 	private final List<String> streamsByVariant = new ArrayList<>();
 	/** Variants whose streams changed since the last re-anchor. */
@@ -97,6 +104,7 @@ public final class HLSSink implements MTSSink {
 		this.subtitleLanguage = b.subtitleLanguage;
 		this.subtitleName = b.subtitleName;
 		this.maxSeamlessGap = b.maxSeamlessGap;
+		this.append = b.append;
 	}
 
 	public static Builder builder() {
@@ -132,7 +140,10 @@ public final class HLSSink implements MTSSink {
 		} catch (IOException e) {
 			log.warn("Can't create the HLS output directory {}: {}", dir, e.toString());
 		}
-		boolean resuming = Files.exists(dir.resolve("out_0.m3u8"));
+		// Playlists left by a run that died are continued. One that was closed is finished: it is
+		// replaced, unless appending.
+		Path first = dir.resolve("out_0.m3u8");
+		boolean resuming = Files.exists(first) && (append || !ended(first));
 		if (!resuming) {
 			deleteOwnFiles(name -> true);
 		}
@@ -160,6 +171,16 @@ public final class HLSSink implements MTSSink {
 				earlyCues.clear();
 				subtitles = track;
 			}
+		}
+	}
+
+	/** Whether the playlist was ended with {@code #EXT-X-ENDLIST}; false if it can't be read. */
+	private static boolean ended(Path playlist) {
+		try {
+			return Files.readAllLines(playlist, StandardCharsets.UTF_8).stream()
+					.anyMatch(line -> line.strip().equals("#EXT-X-ENDLIST"));
+		} catch (IOException e) {
+			return false;
 		}
 	}
 
@@ -358,10 +379,10 @@ public final class HLSSink implements MTSSink {
 		}
 		closed = true;
 		for (VariantSegmenter segmenter : segmenters) {
-			segmenter.close();
+			segmenter.close(!append);
 		}
 		if (subtitles != null) {
-			subtitles.close(segmenters.get(0).lastEndPts90k());
+			subtitles.close(segmenters.get(0).lastEndPts90k(), !append);
 		}
 		maybeWriteMaster();
 	}
@@ -382,6 +403,7 @@ public final class HLSSink implements MTSSink {
 		private final List<Variant> variants = new ArrayList<>();
 		private String subtitleLanguage;
 		private String subtitleName;
+		private boolean append;
 
 		private Builder() {
 		}
@@ -419,6 +441,18 @@ public final class HLSSink implements MTSSink {
 		/** How long after its interval ends a subtitle segment is written. Default 2 s. */
 		public Builder subtitleDelay(Duration subtitleDelay) {
 			this.subtitleDelay = subtitleDelay;
+			return this;
+		}
+
+		/**
+		 * Append mode: at start, continue the playlists already in the output directory, even ones a
+		 * previous run finished, after a discontinuity; at {@link HLSSink#close()}, complete the last
+		 * segment but leave {@code #EXT-X-ENDLIST} out, so the next run can carry on. Default false:
+		 * a finished playlist is replaced, and close ends each playlist. Playlists left by a run
+		 * that died, never closed, are continued either way.
+		 */
+		public Builder append(boolean append) {
+			this.append = append;
 			return this;
 		}
 
