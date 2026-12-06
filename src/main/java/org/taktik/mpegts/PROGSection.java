@@ -12,4 +12,14 @@ public class PROGSection {
         this.number = number;
         this.pid = pid;
     }
+
+    /** The program number this PAT entry describes. */
+    public int getProgramNumber() {
+        return number;
+    }
+
+    /** The PID of this program's PMT. */
+    public int getPmtPid() {
+        return pid;
+    }
 }
