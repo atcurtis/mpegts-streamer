@@ -33,7 +33,8 @@ The stream `wip` pointed at shows what this has to read. It is on the LAN, under
   multi-programme stream. It knows nothing about HLS.
 - `MultiVariantHLSMTSSource`: every variant of a master playlist, muxed by `ProgramMuxMTSSource`.
   This name was the user's suggestion, plus the project's `MTSSource` suffix.
-- No external process and no new dependencies.
+- No external process. One small new dependency, for playlists: `io.lindstrom:m3u8-parser` (see
+  below).
 - Reads `file:` and `http(s):` URIs, both through `URIMTSSource`, so tests need no web server.
 
 ## Non-goals
@@ -69,19 +70,35 @@ The stream `wip` pointed at shows what this has to read. It is on the LAN, under
 
 ## Design
 
-### `HLSPlaylist` (package-private parser)
+### Playlists: `io.lindstrom:m3u8-parser`
 
-- Parses the master and media playlists this design needs, and resolves each URI against the
-  playlist's own URI.
-- **Master playlist:** a list of variants in playlist order, each with its URI, `BANDWIDTH`, and
-  `RESOLUTION` and `CODECS` if present.
-- **Media playlist:** segments in order, each with its URI, duration (`#EXTINF`), and whether
-  `#EXT-X-DISCONTINUITY` precedes it.
-- **Refused:** a media playlist without `#EXT-X-ENDLIST` (live), and `#EXT-X-MAP`, `#EXT-X-KEY`
-  with a method other than `NONE`, `#EXT-X-BYTERANGE`, or `#EXT-X-MEDIA` with a URI. Each is
-  refused with an `IOException` naming the tag. Other tags are ignored.
-- Playlists are read once, through `URIMTSSource`'s connection handling or a plain read of the URI
-  *(builder's call)*.
+Playlists are parsed with `io.lindstrom:m3u8-parser`, version 0.30, rather than a parser of our own.
+This was the user's suggestion; they have used it in other projects.
+
+**The library.**
+- MIT licence, no runtime dependencies, a 357 KB jar, built for Java 8.
+- It parsed the LAN stream's master playlist (all 4 variants, with bandwidth, resolution and
+  codecs) and a 720-segment media playlist correctly. It also writes playlists.
+
+**What it gives us.**
+- Master playlist: `MultivariantPlaylist.variants()`.
+- Media playlist: `MediaPlaylist.mediaSegments()`, each segment with its `uri()`, `duration()` and
+  `discontinuity()`.
+- Everything the refusals need: `ongoing()` (no `#EXT-X-ENDLIST`), and per segment `segmentMap()`,
+  `segmentKeys()` and `byteRange()`. Alternative renditions come from
+  `MultivariantPlaylist.alternativeRenditions()`.
+
+**Our part.** A small package-private helper, `HLSPlaylists`, does what the library doesn't:
+- fetches a playlist's text (through `URIMTSSource`'s connection handling or a plain read of the
+  URI: the builder's call);
+- tells a master playlist from a media playlist;
+- resolves every URI against the playlist's own URI;
+- applies the refusals: a live playlist, and `#EXT-X-MAP`, `#EXT-X-KEY` with a method other than
+  `NONE`, `#EXT-X-BYTERANGE`, or an alternative rendition with a URI. Each is refused with an
+  `IOException` naming the tag.
+
+Parsing uses the library's `ParsingMode.LENIENT`, so tags it doesn't know are ignored rather than
+failing the playlist *(my call: on-demand playlists often carry vendor tags)*.
 
 ### `HLSMTSSource` (one variant)
 
@@ -204,9 +221,12 @@ with the other `Streamer` tests. This is an opt-in test, not part of `mvn test`.
 - The PMT writer: a `PMTSection` to section bytes, then TS packets, possibly several. It sits
   alongside the existing `PatPacket` builder, and can generalise it.
 - How playlists are fetched, and the read-ahead thread structure.
-- Whether `HLSPlaylist` exposes `BANDWIDTH`/`RESOLUTION` publicly (useful for picking a variant)
+- Whether `HLSPlaylists` exposes `BANDWIDTH`/`RESOLUTION` publicly (useful for picking a variant)
   or keeps them package-private for now.
 - Log levels and messages.
+- **Possible follow-up, not this work:** `HLSSink` writes its playlists by hand and parses them back
+  on restart (about 150 lines in `MediaPlaylist` and `PlaylistFiles`). Both could move to the
+  library. Its window and retention logic would stay ours.
 - The muxer's PAT `transport_stream_id`: 1 is fine.
 - PCR wrap-around (every 26.5 hours) is not handled in due times. On-demand content is far shorter
   *(my call)*.
