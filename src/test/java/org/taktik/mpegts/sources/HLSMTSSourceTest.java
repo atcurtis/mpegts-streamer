@@ -172,7 +172,9 @@ public class HLSMTSSourceTest {
 				Thread.sleep(10);
 			}
 			Thread.sleep(100);
-			assertEquals(segments.subList(0, 2), requested);
+			// Segment 0 and the read-ahead of segment 1 start together: their order is not fixed.
+			assertEquals(java.util.Set.copyOf(segments.subList(0, 2)), java.util.Set.copyOf(requested));
+			assertEquals(2, requested.size());
 			source.close();
 		});
 	}
