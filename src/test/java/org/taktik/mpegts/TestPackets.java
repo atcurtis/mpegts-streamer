@@ -28,6 +28,34 @@ public final class TestPackets {
 		return build(pid, pcr27, false, pts, dts, false);
 	}
 
+	/** A video packet starting a PES with {@code random_access_indicator} set: a key frame. */
+	public static MTSPacket keyFrame(int pid, long pts) {
+		MTSPacket packet = pcrWithPes(pid, 0, pts, null);
+		byte[] p = bytes(packet);
+		// Same layout as pcrWithPes, but the adaptation field carries only the flag: a 7-byte field
+		// with no PCR, its remaining bytes stuffing.
+		p[5] = 0x40;
+		for (int i = 6; i < 12; i++) {
+			p[i] = (byte) 0xff;
+		}
+		return new MTSPacket(ByteBuffer.wrap(p));
+	}
+
+	/** A PMT packet: unit start, pointer field 0, table_id 2, and a marker byte to tell copies apart. */
+	public static MTSPacket pmt(int pid, int continuityCounter) {
+		byte[] p = new byte[188];
+		Arrays.fill(p, (byte) 0xff);
+		p[0] = 0x47;
+		p[1] = (byte) (0x40 | ((pid >> 8) & 0x1f));
+		p[2] = (byte) pid;
+		p[3] = (byte) (0x10 | (continuityCounter & 0x0f));
+		p[4] = 0;
+		p[5] = 0x02;
+		p[6] = (byte) 0xb0;
+		p[7] = 0x0d;
+		return new MTSPacket(ByteBuffer.wrap(p));
+	}
+
 	/** A packet continuing a PES: no PCR, no unit start. */
 	public static MTSPacket payload(int pid) {
 		return build(pid, null, false, null, null, true);
