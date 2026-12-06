@@ -2,11 +2,21 @@ package org.taktik.mpegts;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.BitSet;
 
 /** Builds synthetic 188-byte TS packets and reads PCR, PTS and DTS back from their serialized bytes. */
 public final class TestPackets {
 
 	private TestPackets() {
+	}
+
+	/** A BitSet with the given bits set, e.g. a set of PIDs. */
+	public static BitSet bits(int... values) {
+		BitSet bits = new BitSet();
+		for (int value : values) {
+			bits.set(value);
+		}
+		return bits;
 	}
 
 	/** A packet carrying only an adaptation field with a PCR. */

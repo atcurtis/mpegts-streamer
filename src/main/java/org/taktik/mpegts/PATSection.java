@@ -2,8 +2,7 @@ package org.taktik.mpegts;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.BitSet;
 
 public class PATSection extends PSISection {
 
@@ -54,10 +53,10 @@ public class PATSection extends PSISection {
     }
 
     /** Returns the PIDs of the PMTs this PAT lists. */
-    public Set<Integer> getProgramPids() {
-        Set<Integer> pids = new HashSet<>();
+    public BitSet getProgramPids() {
+        BitSet pids = new BitSet();
         for (PROGSection prog: progSections) {
-            pids.add(prog.pid);
+            pids.set(prog.pid);
         }
         return pids;
     }

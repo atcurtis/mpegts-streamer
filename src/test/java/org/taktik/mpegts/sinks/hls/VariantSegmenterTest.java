@@ -11,7 +11,6 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,7 +43,7 @@ public class VariantSegmenterTest {
 	private void build(long target, long max, MediaPlaylist playlist) {
 		this.playlist = playlist;
 		segmenter = new VariantSegmenter(0, dir, 1, target, max, new RandomAccessKeyFrameDetector(), playlist, T0);
-		segmenter.setProgram(1, PMT, VIDEO, Set.of(PMT, VIDEO, AUDIO));
+		segmenter.setProgram(1, PMT, VIDEO, TestPackets.bits(PMT, VIDEO, AUDIO));
 		segmenter.setPmtPackets(List.of(TestPackets.bytes(TestPackets.pmt(PMT, 0))));
 	}
 

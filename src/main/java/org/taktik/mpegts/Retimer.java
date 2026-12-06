@@ -3,11 +3,11 @@ package org.taktik.mpegts;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -104,8 +104,8 @@ final class Retimer {
 	}
 
 	/** Forgets programs whose PMT PID is not in {@code pmtPids}, e.g. after a new PAT. */
-	void retainPrograms(Set<Integer> pmtPids) {
-		if (programsByPmtPid.keySet().retainAll(pmtPids)) {
+	void retainPrograms(BitSet pmtPids) {
+		if (programsByPmtPid.keySet().removeIf(pmtPid -> !pmtPids.get(pmtPid))) {
 			rebuildPidMap();
 		}
 	}

@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -78,9 +79,10 @@ public final class HLSSink implements MTSSink {
 	/** PMT PID to variant index, from the latest PAT. */
 	private final Map<Integer, Integer> variantByPmtPid = new HashMap<>();
 	private final Map<Integer, PmtAssembly> assemblies = new HashMap<>();
-	private final Set<Integer> present = new HashSet<>();
-	private final Set<Integer> warnedMissing = new HashSet<>();
-	private final Set<Integer> warnedNoVideo = new HashSet<>();
+	/** Indices of the variants whose program the latest PAT lists. */
+	private final BitSet present = new BitSet();
+	private final BitSet warnedMissing = new BitSet();
+	private final BitSet warnedNoVideo = new BitSet();
 	private int transportStreamId;
 	private boolean masterWritten;
 	private boolean closed;
@@ -215,14 +217,15 @@ public final class HLSSink implements MTSSink {
 		for (int i = 0; i < variants.size(); i++) {
 			Integer pmtPid = pmtPidByProgram.get(variants.get(i).programNumber());
 			if (pmtPid == null) {
-				if (warnedMissing.add(i)) {
+				if (!warnedMissing.get(i)) {
+					warnedMissing.set(i);
 					log.warn("HLS variant {} wants program {}, which the PAT does not list; it is left out",
 							i, variants.get(i).programNumber());
 				}
 				continue;
 			}
 			variantByPmtPid.put(pmtPid, i);
-			present.add(i);
+			present.set(i);
 		}
 		assemblies.keySet().retainAll(variantByPmtPid.keySet());
 	}
@@ -240,18 +243,19 @@ public final class HLSSink implements MTSSink {
 			return;
 		}
 		int videoPid = -1;
-		Set<Integer> pids = new HashSet<>();
-		pids.add(pmtPid);
+		BitSet pids = new BitSet();
+		pids.set(pmtPid);
 		if (pmt.getPcrPid() != NULL_PID) {
-			pids.add(pmt.getPcrPid());
+			pids.set(pmt.getPcrPid());
 		}
 		for (PMTSection.PMTStream stream : pmt.getStreams()) {
-			pids.add(stream.getPid());
+			pids.set(stream.getPid());
 			if (videoPid < 0 && VIDEO_STREAM_TYPES.contains(stream.getStreamTypeTag())) {
 				videoPid = stream.getPid();
 			}
 		}
-		if (videoPid < 0 && warnedNoVideo.add(index)) {
+		if (videoPid < 0 && !warnedNoVideo.get(index)) {
+			warnedNoVideo.set(index);
 			log.warn("Program {} has no video stream; HLS variant {} can't be cut into segments",
 					variants.get(index).programNumber(), index);
 		}
@@ -336,7 +340,7 @@ public final class HLSSink implements MTSSink {
 		}
 		List<PlaylistFiles.VariantEntry> entries = new ArrayList<>();
 		for (int i = 0; i < variants.size(); i++) {
-			if (!present.contains(i)) {
+			if (!present.get(i)) {
 				continue;
 			}
 			if (!segmenters.get(i).hasCompletedSegment()) {

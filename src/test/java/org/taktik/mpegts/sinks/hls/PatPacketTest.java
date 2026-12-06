@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
-import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.taktik.mpegts.PATSection;
@@ -21,7 +20,7 @@ public class PatPacketTest {
 		assertEquals(0x10, p[3] & 0xf0, "payload only");
 		assertEquals(0, p[4], "pointer field");
 		PATSection pat = PATSection.parsePAT(ByteBuffer.wrap(p, 5, 183).slice());
-		assertEquals(Set.of(4096), pat.getProgramPids());
+		assertEquals(org.taktik.mpegts.TestPackets.bits(4096), pat.getProgramPids());
 		assertEquals(1, pat.getSpecificId());
 		assertEquals(7, pat.getProgramByPID(4096).getProgramNumber());
 		int sectionLength = ((p[6] & 0x0f) << 8) | (p[7] & 0xff);

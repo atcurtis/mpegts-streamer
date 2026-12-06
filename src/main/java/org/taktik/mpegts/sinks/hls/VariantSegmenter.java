@@ -7,8 +7,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
+import java.util.BitSet;
 import java.util.List;
-import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,7 +46,7 @@ final class VariantSegmenter {
 	private int transportStreamId;
 	private int pmtPid = -1;
 	private int videoPid = -1;
-	private Set<Integer> pids = Set.of();
+	private BitSet pids = new BitSet();
 	private List<byte[]> pmtPackets = List.of();
 	private int patCounter;
 	private int pmtCounter;
@@ -84,11 +84,11 @@ final class VariantSegmenter {
 	}
 
 	/** Sets the program's PIDs, from its PAT entry and PMT. {@code pids} includes the PMT PID. */
-	void setProgram(int transportStreamId, int pmtPid, int videoPid, Set<Integer> pids) {
+	void setProgram(int transportStreamId, int pmtPid, int videoPid, BitSet pids) {
 		this.transportStreamId = transportStreamId;
 		this.pmtPid = pmtPid;
 		this.videoPid = videoPid;
-		this.pids = Set.copyOf(pids);
+		this.pids = (BitSet) pids.clone();
 	}
 
 	/** The packets of the program's latest PMT section, written at the start of each segment. */
@@ -116,7 +116,7 @@ final class VariantSegmenter {
 	/** Writes {@code packet} if it belongs to this program; returns the cut it caused, or null. */
 	Cut accept(MTSPacket packet) {
 		int pid = packet.getPid();
-		if (!pids.contains(pid)) {
+		if (!pids.get(pid)) {
 			return null;
 		}
 		Cut cut = null;

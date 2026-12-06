@@ -14,7 +14,6 @@ import static org.taktik.mpegts.TestPackets.readPts;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -228,7 +227,7 @@ public class RetimerTest {
 		MTSPacket start = payload(0x11); // e.g. an SI packet that begins the new source
 		start.setSourceStart(true);
 		retimer.process(start, 10);
-		retimer.retainPrograms(Set.of(5000, 5001));
+		retimer.retainPrograms(TestPackets.bits(5000, 5001));
 		retimer.updateProgram(5000, 512, new int[] {512});
 		retimer.updateProgram(5001, 513, new int[] {513});
 		Retimer.Scheduled first = only(retimer.process(pcr(512, 123_456_000), 20));
