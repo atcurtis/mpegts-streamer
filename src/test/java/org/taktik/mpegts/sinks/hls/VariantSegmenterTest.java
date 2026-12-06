@@ -124,6 +124,7 @@ public class VariantSegmenterTest {
 		frames(0, 270_000, 90_000);
 		assertEquals(List.of(0L, TWO_S), cuts.stream().map(VariantSegmenter.Cut::startPts90k).toList());
 		assertEquals(List.of(0L, 1L), cuts.stream().map(VariantSegmenter.Cut::sequence).toList());
+		assertEquals(TWO_S, cuts.get(1).previousEndPts90k());
 		assertTrue(playlistText().contains("#EXTINF:2.000,\nout_0_0.ts\n"), playlistText());
 		segmenter.close();
 		// The last segment is measured by its content: up to the last frame plus one frame.
@@ -139,6 +140,8 @@ public class VariantSegmenterTest {
 		assertEquals(2, cuts.size());
 		assertTrue(cuts.get(1).discontinuity());
 		assertFalse(cuts.get(0).discontinuity(), "the first segment isn't tagged");
+		assertEquals(TWO_S, cuts.get(1).previousEndPts90k(), "the gap isn't part of the previous segment");
+		assertEquals(0, cuts.get(0).previousEndPts90k());
 		String text = playlistText();
 		assertTrue(text.contains("#EXTINF:2.000,\nout_0_0.ts\n"), "the gap isn't counted: " + text);
 		segmenter.close();

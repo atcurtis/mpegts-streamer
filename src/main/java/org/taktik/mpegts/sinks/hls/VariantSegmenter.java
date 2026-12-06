@@ -25,8 +25,13 @@ final class VariantSegmenter {
 	private static final Logger log = LoggerFactory.getLogger(VariantSegmenter.class);
 	private static final int PACKET_SIZE = 188;
 
-	/** A segment boundary just made: the new segment's number, first video PTS and whether it follows a discontinuity. */
-	record Cut(long sequence, long startPts90k, boolean discontinuity) {
+	/**
+	 * A segment boundary just made: the new segment's number, its first video PTS, whether it follows
+	 * a discontinuity, and where the segment before it ended (its first PTS plus its duration; equal to
+	 * {@code startPts90k} when there was none). After a discontinuity the previous end comes before the
+	 * new start, so the gap between them belongs to neither segment.
+	 */
+	record Cut(long sequence, long startPts90k, boolean discontinuity, long previousEndPts90k) {
 	}
 
 	private final int index;
@@ -58,6 +63,7 @@ final class VariantSegmenter {
 	private long frameInterval;
 	private boolean completedSegment;
 	private boolean warnedOverlong;
+	private long lastEndPts = -1;
 	private final ByteBuffer scratch = ByteBuffer.allocate(PACKET_SIZE);
 
 	VariantSegmenter(int index, Path dir, int programNumber, long segmentDurationTicks90k,
@@ -100,6 +106,11 @@ final class VariantSegmenter {
 
 	boolean hasCompletedSegment() {
 		return completedSegment;
+	}
+
+	/** Where the last completed segment ended (first PTS plus duration), or -1 before any. */
+	long lastEndPts90k() {
+		return lastEndPts;
 	}
 
 	/** Writes {@code packet} if it belongs to this program; returns the cut it caused, or null. */
@@ -155,8 +166,9 @@ final class VariantSegmenter {
 
 	private Cut cut(long pts) {
 		boolean forced = forceCut;
-		if (open != null) {
-			closeSegment(forced ? null : pts);
+		long previousEnd = pts;
+		if (open != null && closeSegment(forced ? null : pts)) {
+			previousEnd = lastEndPts;
 		}
 		forceCut = false;
 		boolean discontinuity = nextIsDiscontinuity;
@@ -181,21 +193,24 @@ final class VariantSegmenter {
 		for (byte[] pmt : pmtPackets) {
 			writeRaw(withCounter(pmt, pmtCounter++));
 		}
-		return open == null ? null : new Cut(sequence, pts, discontinuity);
+		return open == null ? null : new Cut(sequence, pts, discontinuity, previousEnd);
 	}
 
 	private String fileName(long sequence) {
 		return "out_" + index + "_" + sequence + ".ts";
 	}
 
-	/** @param nextStartPts the next segment's first video PTS, or null to measure by this segment's content */
-	private void closeSegment(Long nextStartPts) {
+	/**
+	 * @param nextStartPts the next segment's first video PTS, or null to measure by this segment's content
+	 * @return whether the segment was completed and listed
+	 */
+	private boolean closeSegment(Long nextStartPts) {
 		try {
 			open.close();
 		} catch (IOException e) {
 			log.warn("Can't complete HLS segment {}: {}", fileName(openSequence), e.toString());
 			abandon(dir.resolve(fileName(openSequence)));
-			return;
+			return false;
 		}
 		open = null;
 		long end = nextStartPts != null ? nextStartPts : maxVideoPts + frameInterval;
@@ -209,6 +224,7 @@ final class VariantSegmenter {
 		playlist.add(new SegmentInfo(openSequence, fileName(openSequence), duration / 90_000.0,
 				openDiscontinuity, dateTime));
 		completedSegment = true;
+		lastEndPts = openStartPts + duration;
 		for (String gone : playlist.takeFilesToDelete()) {
 			try {
 				Files.deleteIfExists(dir.resolve(gone));
@@ -217,6 +233,7 @@ final class VariantSegmenter {
 			}
 		}
 		writePlaylist();
+		return true;
 	}
 
 	private void writePlaylist() {
