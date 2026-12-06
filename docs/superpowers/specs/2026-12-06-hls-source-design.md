@@ -175,11 +175,31 @@ counters (each PID still has one writer), timestamps, and the source-start flag.
 - It is a thin class. Most of the behaviour is the muxer's.
 - `MTSSources.hlsAllVariants(URI)` *(name is the builder's call)*.
 
+### `HLSSink` playlists move to the library *(in scope; the user's decision)*
+
+- **Today:** `HLSSink` writes its playlists by hand and parses its own media playlists back on
+  restart, about 150 lines in `MediaPlaylist` (`render` and `resume`) and `PlaylistFiles` (the master
+  playlist).
+- **Change:** writing and the restart parsing both use `io.lindstrom:m3u8-parser`. The sliding
+  window, segment retention, numbering and file handling stay as they are.
+- **Behaviour is unchanged.** Every playlist keeps the same tags and values: version, target
+  duration, media and discontinuity sequence, independent segments, program date-time,
+  discontinuities, durations, and the subtitle media and variant attributes.
+  - Only the formatting may differ, for example how the library prints an `#EXTINF` duration.
+  - Tests that compare exact text are updated only where formatting alone differs.
+- **Restart** must still resume from playlists the current code wrote. A test covers this with a
+  playlist in today's format.
+- **Done separately,** in its own commits, before the source work, so a regression in the sink is
+  easy to find.
+
 ### `wip`'s `HLSMTSSource`
 
 It is replaced, not ported. Its name goes to the single-variant source.
 
 ## Testing
+
+**`HLSSink`.** The existing `HLSSink`, `MediaPlaylist` and end-to-end tests pass, adjusted only for
+formatting. A restart test reads a playlist written in today's format.
 
 **Fixtures.**
 - An HLS tree on disk, made at test time by `HLSSink` from `two_programs_h264_aac.ts`: a master,
@@ -224,9 +244,6 @@ with the other `Streamer` tests. This is an opt-in test, not part of `mvn test`.
 - Whether `HLSPlaylists` exposes `BANDWIDTH`/`RESOLUTION` publicly (useful for picking a variant)
   or keeps them package-private for now.
 - Log levels and messages.
-- **Possible follow-up, not this work:** `HLSSink` writes its playlists by hand and parses them back
-  on restart (about 150 lines in `MediaPlaylist` and `PlaylistFiles`). Both could move to the
-  library. Its window and retention logic would stay ours.
 - The muxer's PAT `transport_stream_id`: 1 is fine.
 - PCR wrap-around (every 26.5 hours) is not handled in due times. On-demand content is far shorter
   *(my call)*.
