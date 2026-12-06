@@ -1,0 +1,754 @@
+package org.taktik.mpegts.sources;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+import com.google.common.base.Preconditions;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.taktik.mpegts.MTSPacket;
+import org.taktik.mpegts.PATSection;
+import org.taktik.mpegts.PMTSection;
+import org.taktik.mpegts.PROGSection;
+import org.taktik.mpegts.PesTimestamps;
+import org.taktik.mpegts.PsiPackets;
+import org.taktik.mpegts.SectionAssembler;
+import org.taktik.mpegts.StreamTypes;
+
+/**
+ * Re-dubs a stream: the first (video) input with its audio removed, and the second (audio) input's
+ * audio put in its place, re-stamped onto the video's timeline.
+ *
+ * <p>Every packet of the video input passes through unchanged, in order, except its audio, which is
+ * dropped, and its PMTs, which are rewritten to list the new audio on PIDs of ReDubSource's own
+ * (from {@link ReDubPmts#FIRST_AUDIO_PID}). Of the audio input only the audio is used.
+ *
+ * <p>Programmes are matched by their position in each input's PAT: with one audio programme, every
+ * video programme gets a copy of its audio; with several, video programme <i>i</i> gets audio
+ * programme <i>i</i>. Programmes left without a partner are warned about once.
+ *
+ * <p>The audio is aligned so that its first PES plays with the first video frame of its programme,
+ * and is sent interleaved with the video by elapsed time, as far ahead of its play time as the audio
+ * input had it. Nothing is sent until both inputs' tables, first PCRs, first frames and first audio
+ * have been read; up to {@link #MAX_HELD} packets per input are held meanwhile, the oldest dropped
+ * beyond that. The output ends as soon as either input ends.
+ *
+ * <p>Leave the Streamer's audio trimming at splices off with this source: ReDubSource sends audio
+ * ahead of its play time, and the trimmer would cut it at every video jump.
+ *
+ * <p>Not thread-safe.
+ */
+public class ReDubSource implements MTSSource {
+	private static final Logger log = LoggerFactory.getLogger(ReDubSource.class);
+
+	/** The most packets held per input while waiting for both to be ready. */
+	static final int MAX_HELD = 65_536;
+
+	private final MTSSource videoSource;
+	private final MTSSource audioSource;
+	private final ArrayDeque<MTSPacket> out = new ArrayDeque<>();
+	private Input video;
+	private Input audio;
+	private ReDubPmts pmts;
+	/** Next continuity counter per output PID that ReDubSource writes (rewritten PMTs and audio copies). */
+	private Map<Integer, Integer> counters;
+	/** Audio streams (programme, stream) whose copies have started at a PES start. */
+	private Set<Long> started;
+	private Set<String> warned;
+	private boolean ready;
+	private boolean ended;
+	/** A video packet that started a new source was dropped or replaced: the next one sent out is marked. */
+	private boolean pendingSourceStart;
+
+	private ReDubSource(MTSSource videoSource, MTSSource audioSource) {
+		this.videoSource = videoSource;
+		this.audioSource = audioSource;
+		start();
+	}
+
+	private void start() {
+		video = new Input("video", videoSource);
+		audio = new Input("audio", audioSource);
+		pmts = new ReDubPmts();
+		out.clear();
+		counters = new HashMap<>();
+		started = new HashSet<>();
+		warned = new HashSet<>();
+		ready = false;
+		ended = false;
+		pendingSourceStart = false;
+	}
+
+	@Override
+	public MTSPacket nextPacket() throws Exception {
+		if (ended) {
+			return null;
+		}
+		if (!ready && !waitUntilReady()) {
+			return end();
+		}
+		while (out.isEmpty()) {
+			if ((video.held.isEmpty() && !read(video)) || (audio.held.isEmpty() && !read(audio))) {
+				return end();
+			}
+			// Ties go to the video.
+			if (audio.due(audio.held.peekFirst()) < video.due(video.held.peekFirst())) {
+				sendAudio(audio.held.pollFirst());
+			} else {
+				sendVideo(video.held.pollFirst());
+			}
+		}
+		return out.poll();
+	}
+
+	private MTSPacket end() {
+		ended = true;
+		out.clear();
+		return null;
+	}
+
+	/** Reads both inputs in turn until both are ready; false if either ends first. */
+	private boolean waitUntilReady() throws Exception {
+		while (true) {
+			if (!read(video)) {
+				return false;
+			}
+			if (checkReady()) {
+				return true;
+			}
+			if (!read(audio)) {
+				return false;
+			}
+			if (checkReady()) {
+				return true;
+			}
+		}
+	}
+
+	/** Reads one packet into {@code input}'s hold, noting what it carries; false at the input's end. */
+	private boolean read(Input input) throws Exception {
+		MTSPacket packet = input.source.nextPacket();
+		if (packet == null) {
+			return false;
+		}
+		Entry entry = input == video ? readVideo(packet) : readAudio(packet);
+		input.hold(entry);
+		return true;
+	}
+
+	/** Number of packets held by the input holding more. */
+	int held() {
+		return Math.max(video.held.size(), audio.held.size());
+	}
+
+	// ---- The video input -------------------------------------------------------------------------
+
+	private Entry readVideo(MTSPacket packet) {
+		Entry entry = new Entry(packet);
+		int pid = packet.getPid();
+		video.readPsi(packet, entry);
+		Long pcr = pcr(packet);
+		if (pcr != null) {
+			ReDubClock clock = video.clock(pid);
+			switch (clock.observe(pcr, packet.isSourceStart() || discontinuity(packet))) {
+				case FIRST -> clock.anchor(pcr, videoElapsed());
+				case CONTINUES -> {
+				}
+				case JUMP -> {
+					// Re-basing at jumps is not done yet: the clock keeps its offset.
+				}
+			}
+			video.notePcr(clock, pcr);
+		}
+		entry.pcrs = video.pcrs;
+		// A frame: a PES start on one of a programme's video streams.
+		if (video.programmes != null && PesTimestamps.isPesStart(packet)) {
+			for (int i = 0; i < video.programmes.size(); i++) {
+				PMTSection pmt = video.programmes.get(i).pmt;
+				if (pmt != null && isStream(pmt, pid, true)) {
+					Long ts = earliestTimestamp(packet);
+					if (ts != null) {
+						entry.programme = i;
+						entry.ts27 = ts * 300;
+						video.firsts.putIfAbsent(i, entry);
+					}
+					break;
+				}
+			}
+		}
+		return entry;
+	}
+
+	/** Where a new video clock starts: the latest elapsed time of any video clock, or 0. */
+	private long videoElapsed() {
+		long latest = Long.MIN_VALUE;
+		for (ReDubClock clock : video.clocks.values()) {
+			latest = Math.max(latest, clock.latestElapsed());
+		}
+		return latest == Long.MIN_VALUE ? 0 : latest;
+	}
+
+	private void sendVideo(Entry entry) {
+		MTSPacket packet = entry.packet;
+		int pid = packet.getPid();
+		if (video.isPmtPid(pid)) {
+			if (packet.isSourceStart()) {
+				pendingSourceStart = true;
+			}
+			for (PMTSection pmt : entry.pmts) {
+				sendPmt(pid, pmt);
+			}
+			return;
+		}
+		if (video.audioPids().get(pid)) {
+			if (packet.isSourceStart()) {
+				pendingSourceStart = true;
+			}
+			if (video.pcrPids().get(pid) && pcr(packet) != null) {
+				// The programme's clock is on an audio PID that is removed: keep its PCRs. A packet with no
+				// payload doesn't advance the continuity counter.
+				out.add(mark(ReDubPackets.pcrOnly(packet, counters.getOrDefault(pid, 0))));
+			}
+			return;
+		}
+		out.add(mark(packet));
+	}
+
+	private void sendPmt(int pmtPid, PMTSection pmt) {
+		int index = video.programmeIndex(pmt.getProgramNumber());
+		if (index < 0) {
+			return;
+		}
+		List<PMTSection.PMTStream> streams = List.of();
+		int partner = audioPartner(index);
+		if (partner >= 0 && audio.programmes.get(partner).pmt != null) {
+			streams = ReDubPmts.audioStreams(audio.programmes.get(partner).pmt);
+		}
+		List<Integer> pids = new ArrayList<>();
+		for (int j = 0; j < streams.size(); j++) {
+			pids.add(pmts.audioPid(index, j, video.usedPids()));
+		}
+		byte[] section = pmts.rewrite(pmtPid, pmt, streams, pids);
+		int cc = counters.getOrDefault(pmtPid, 0);
+		for (byte[] b : PsiPackets.packets(pmtPid, section, cc)) {
+			out.add(mark(new MTSPacket(ByteBuffer.wrap(b))));
+			cc++;
+		}
+		counters.put(pmtPid, cc & 0x0f);
+	}
+
+	private MTSPacket mark(MTSPacket packet) {
+		if (pendingSourceStart) {
+			packet.setSourceStart(true);
+			pendingSourceStart = false;
+		}
+		return packet;
+	}
+
+	// ---- The audio input -------------------------------------------------------------------------
+
+	private Entry readAudio(MTSPacket packet) {
+		Entry entry = new Entry(packet);
+		int pid = packet.getPid();
+		audio.readPsi(packet, entry);
+		Long pcr = pcr(packet);
+		if (pcr != null) {
+			ReDubClock clock = audio.clock(pid);
+			switch (clock.observe(pcr, packet.isSourceStart() || discontinuity(packet))) {
+				case FIRST, CONTINUES -> {
+				}
+				case JUMP -> {
+					// Absorbing the audio input's jumps is not done yet: the clock keeps its offset.
+				}
+			}
+			audio.notePcr(clock, pcr);
+		}
+		entry.pcrs = audio.pcrs;
+		int[] stream = audio.streamOf(pid);
+		if (stream != null) {
+			entry.programme = stream[0];
+			entry.stream = stream[1];
+			// Audio before its programme's first PCR can't be timed.
+			entry.timed = audio.clocks.containsKey(audio.programmes.get(stream[0]).pmt.getPcrPid());
+			if (entry.timed && PesTimestamps.isPesStart(packet) && PesTimestamps.hasPts(packet.getPayload())) {
+				entry.ts27 = PesTimestamps.read(packet.getPayload(), PesTimestamps.PTS_OFFSET) * 300;
+				audio.firsts.putIfAbsent(stream[0], entry);
+			}
+		}
+		return entry;
+	}
+
+	private void sendAudio(Entry entry) {
+		MTSPacket packet = entry.packet;
+		if (entry.programme < 0 || !entry.timed || !packet.isContainsPayload()) {
+			return;
+		}
+		long key = ((long) entry.programme << 32) | entry.stream;
+		if (!started.contains(key)) {
+			if (!PesTimestamps.isPesStart(packet)) {
+				return; // the rest of a PES whose start wasn't sent
+			}
+			started.add(key);
+		}
+		ReDubClock audioClock = audio.programmeClock(entry.programme);
+		if (audioClock == null || !audioClock.anchored()) {
+			return;
+		}
+		for (int receiver : receivers(entry.programme)) {
+			ReDubClock videoClock = video.programmeClock(receiver);
+			if (videoClock == null || !videoClock.anchored()) {
+				continue;
+			}
+			// shift = videoClock.toSource(audioClock.toElapsed(x)) - x, the same for every x.
+			long shift27 = videoClock.toSource(audioClock.toElapsed(0));
+			int pid = pmts.audioPid(receiver, entry.stream, video.usedPids());
+			int cc = counters.getOrDefault(pid, 0);
+			out.add(ReDubPackets.audioCopy(packet, pid, cc, Math.floorDiv(shift27, 300)));
+			counters.put(pid, (cc + 1) & 0x0f);
+		}
+	}
+
+	// ---- Matching and the start -------------------------------------------------------------------
+
+	/** The audio programme matched to video programme {@code index}, or -1. Requires both PATs. */
+	private int audioPartner(int index) {
+		int count = audio.programmes.size();
+		if (count == 1) {
+			return 0;
+		}
+		return index < count ? index : -1;
+	}
+
+	/** The video programmes that audio programme {@code index} goes to. Requires both PATs. */
+	private List<Integer> receivers(int index) {
+		int videoCount = video.programmes.size();
+		List<Integer> receivers = new ArrayList<>();
+		if (audio.programmes.size() == 1) {
+			for (int i = 0; i < videoCount; i++) {
+				receivers.add(i);
+			}
+		} else if (index < videoCount) {
+			receivers.add(index);
+		}
+		return receivers;
+	}
+
+	/**
+	 * Ready once both inputs' PATs and PMTs, and a PCR of each, are known; and the first frame of every
+	 * video programme that receives audio, and the first audio PES of every audio programme used.
+	 * When ready, aligns the audio and warns of programmes left unmatched.
+	 */
+	private boolean checkReady() {
+		if (!video.tablesKnown() || !audio.tablesKnown() || video.clocks.isEmpty() || audio.clocks.isEmpty()) {
+			return false;
+		}
+		for (int p = 0; p < audio.programmes.size(); p++) {
+			if (receivers(p).isEmpty() || ReDubPmts.audioStreams(audio.programmes.get(p).pmt).isEmpty()) {
+				continue;
+			}
+			if (!audio.firsts.containsKey(p)) {
+				return false;
+			}
+			for (int r : receivers(p)) {
+				ReDubClock clock = video.programmeClock(r);
+				if (clock == null || !clock.anchored() || (hasVideo(r) && !video.firsts.containsKey(r))) {
+					return false;
+				}
+			}
+		}
+		align();
+		warnUnmatched();
+		ready = true;
+		return true;
+	}
+
+	private boolean hasVideo(int index) {
+		for (PMTSection.PMTStream stream : video.programmes.get(index).pmt.getStreams()) {
+			if (StreamTypes.isVideo(stream.getStreamTypeTag())) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Anchors each used audio programme's clock so that its first audio PES maps to the elapsed time of
+	 * the earliest first frame among the video programmes it goes to.
+	 */
+	private void align() {
+		for (Map.Entry<Integer, Entry> first : audio.firsts.entrySet()) {
+			int p = first.getKey();
+			List<Integer> receivers = receivers(p);
+			ReDubClock clock = audio.programmeClock(p);
+			if (receivers.isEmpty() || clock == null || clock.anchored()) {
+				continue;
+			}
+			long elapsed = Long.MAX_VALUE;
+			for (int r : receivers) {
+				ReDubClock videoClock = video.programmeClock(r);
+				Entry frame = video.firsts.get(r);
+				long at = frame != null ? videoClock.toElapsed(frame.ts27) : videoClock.latestElapsed();
+				elapsed = Math.min(elapsed, at);
+			}
+			clock.anchor(first.getValue().ts27, elapsed);
+		}
+	}
+
+	private void warnUnmatched() {
+		for (int i = 0; i < video.programmes.size(); i++) {
+			if (audioPartner(i) < 0) {
+				warnOnce("Video programme " + i + " (number " + video.programmes.get(i).number
+						+ ") has no audio programme to match; it gets no audio");
+			}
+		}
+		for (int p = 0; p < audio.programmes.size(); p++) {
+			if (receivers(p).isEmpty()) {
+				warnOnce("Audio programme " + p + " (number " + audio.programmes.get(p).number
+						+ ") has no video programme to match; it is not used");
+			}
+		}
+	}
+
+	private void warnOnce(String message) {
+		if (warned.add(message)) {
+			log.warn(message);
+		}
+	}
+
+	// ---- Packets ---------------------------------------------------------------------------------
+
+	private static Long pcr(MTSPacket packet) {
+		MTSPacket.AdaptationField field = packet.getAdaptationField();
+		if (packet.isAdaptationFieldExist() && field != null && field.isPcrFlag() && field.getPcr() != null) {
+			return field.getPcr().getValue();
+		}
+		return null;
+	}
+
+	private static boolean discontinuity(MTSPacket packet) {
+		MTSPacket.AdaptationField field = packet.getAdaptationField();
+		return packet.isAdaptationFieldExist() && field != null && field.isDiscontinuityIndicator();
+	}
+
+	/** The PES start's PTS or DTS, whichever is earlier (90 kHz), or null if it has no PTS. */
+	private static Long earliestTimestamp(MTSPacket packet) {
+		ByteBuffer payload = packet.getPayload();
+		if (!PesTimestamps.hasPts(payload)) {
+			return null;
+		}
+		long pts = PesTimestamps.read(payload, PesTimestamps.PTS_OFFSET);
+		if (PesTimestamps.hasDts(payload)) {
+			return Math.min(pts, PesTimestamps.read(payload, PesTimestamps.DTS_OFFSET));
+		}
+		return pts;
+	}
+
+	private static boolean isStream(PMTSection pmt, int pid, boolean videoStream) {
+		for (PMTSection.PMTStream stream : pmt.getStreams()) {
+			if (stream.getPid() == pid) {
+				return videoStream ? StreamTypes.isVideo(stream.getStreamTypeTag()) : StreamTypes.isAudio(stream.getStreamTypeTag());
+			}
+		}
+		return false;
+	}
+
+	/** Closes both inputs. */
+	@Override
+	public void close() throws Exception {
+		Exception failure = null;
+		for (MTSSource source : List.of(videoSource, audioSource)) {
+			try {
+				source.close();
+			} catch (Exception e) {
+				if (failure == null) {
+					failure = e;
+				} else {
+					failure.addSuppressed(e);
+				}
+			}
+		}
+		if (failure != null) {
+			throw failure;
+		}
+	}
+
+	// ---- Per-input state -------------------------------------------------------------------------
+
+	/** A packet read, and what was learnt of it when it was read. */
+	private static final class Entry {
+		final MTSPacket packet;
+		/** The input's latest PCR per clock, as of this packet. Shared and never changed. */
+		Map<ReDubClock, Long> pcrs;
+		/** PMT sections this packet completed. */
+		List<PMTSection> pmts = List.of();
+		/** Video: the programme whose frame this starts. Audio: the programme of its audio stream. */
+		int programme = -1;
+		/** Audio: the position of its stream in the programme's audio streams. */
+		int stream = -1;
+		/** Audio: read after its programme's first PCR. */
+		boolean timed;
+		/** A frame's earliest timestamp, or an audio PES's PTS (27 MHz); -1 if neither. */
+		long ts27 = -1;
+
+		Entry(MTSPacket packet) {
+			this.packet = packet;
+		}
+	}
+
+	private static final class Programme {
+		final int number;
+		final int pmtPid;
+		PMTSection pmt;
+
+		Programme(int number, int pmtPid) {
+			this.number = number;
+			this.pmtPid = pmtPid;
+		}
+	}
+
+	private final class Input {
+		final String name;
+		final MTSSource source;
+		final SectionAssembler sections = new SectionAssembler();
+		final ArrayDeque<Entry> held = new ArrayDeque<>();
+		/** One clock per PID that carries PCRs. */
+		final Map<Integer, ReDubClock> clocks = new HashMap<>();
+		/** The first frame (video) or first timed audio PES (audio) held, per programme. */
+		final Map<Integer, Entry> firsts = new HashMap<>();
+		Map<ReDubClock, Long> pcrs = Map.of();
+		/** In PAT order, without programme 0; null until the first PAT. */
+		List<Programme> programmes;
+		/** Audio: (programme, position) of each audio PID. */
+		Map<Integer, int[]> streams = Map.of();
+		BitSet audioPids;
+		BitSet pcrPids;
+		BitSet usedPids;
+		boolean warnedHeld;
+
+		Input(String name, MTSSource source) {
+			this.name = name;
+			this.source = source;
+		}
+
+		void hold(Entry entry) {
+			held.addLast(entry);
+			if (held.size() > MAX_HELD) {
+				if (!warnedHeld) {
+					warnedHeld = true;
+					log.warn("More than {} packets of the {} input held while waiting for both inputs; dropping the oldest",
+							MAX_HELD, name);
+				}
+				Entry dropped = held.pollFirst();
+				firsts.entrySet().removeIf(e -> e.getValue() == dropped);
+				if (dropped.programme >= 0 && dropped.ts27 >= 0 && !firsts.containsKey(dropped.programme)) {
+					for (Entry e : held) {
+						if (e.programme == dropped.programme && e.ts27 >= 0) {
+							firsts.put(e.programme, e);
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		ReDubClock clock(int pid) {
+			return clocks.computeIfAbsent(pid, p -> new ReDubClock());
+		}
+
+		/** The clock of programme {@code index}'s PCR PID, or null. */
+		ReDubClock programmeClock(int index) {
+			PMTSection pmt = programmes.get(index).pmt;
+			return pmt == null ? null : clocks.get(pmt.getPcrPid());
+		}
+
+		void notePcr(ReDubClock clock, long pcr27) {
+			Map<ReDubClock, Long> next = new HashMap<>(pcrs);
+			next.put(clock, pcr27);
+			pcrs = next;
+		}
+
+		/** The elapsed time of the latest PCR as of {@code entry}, on any anchored clock; MIN_VALUE if none. */
+		long due(Entry entry) {
+			long due = Long.MIN_VALUE;
+			for (Map.Entry<ReDubClock, Long> e : entry.pcrs.entrySet()) {
+				if (e.getKey().anchored()) {
+					due = Math.max(due, e.getKey().toElapsed(e.getValue()));
+				}
+			}
+			return due;
+		}
+
+		boolean tablesKnown() {
+			if (programmes == null) {
+				return false;
+			}
+			for (Programme programme : programmes) {
+				if (programme.pmt == null) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		boolean isPmtPid(int pid) {
+			if (programmes != null) {
+				for (Programme programme : programmes) {
+					if (programme.pmtPid == pid) {
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+
+		int programmeIndex(int number) {
+			for (int i = 0; i < programmes.size(); i++) {
+				if (programmes.get(i).number == number) {
+					return i;
+				}
+			}
+			return -1;
+		}
+
+		int[] streamOf(int pid) {
+			return streams.get(pid);
+		}
+
+		/** Reads the PAT and PMTs; a PMT section completed by {@code packet} is noted on {@code entry}. */
+		void readPsi(MTSPacket packet, Entry entry) {
+			int pid = packet.getPid();
+			if (pid != 0 && !isPmtPid(pid)) {
+				return;
+			}
+			List<PMTSection> completed = new ArrayList<>();
+			for (SectionAssembler.Section section : sections.accept(packet)) {
+				ByteBuffer data = section.data().duplicate();
+				int tableId = data.get(data.position()) & 0xff;
+				if (pid == 0 && tableId == 0) {
+					acceptPat(PATSection.parsePAT(data));
+				} else if (pid != 0 && tableId == PMTSection.TABLE_ID) {
+					PMTSection pmt = PMTSection.parse(data);
+					int index = programmeIndex(pmt.getProgramNumber());
+					if (index >= 0 && programmes.get(index).pmtPid == pid) {
+						programmes.get(index).pmt = pmt;
+						tablesChanged();
+						completed.add(pmt);
+					}
+				}
+			}
+			if (!completed.isEmpty()) {
+				entry.pmts = completed;
+			}
+		}
+
+		private void acceptPat(PATSection pat) {
+			if (programmes != null) {
+				return; // A PAT that changes is not followed yet.
+			}
+			programmes = new ArrayList<>();
+			for (PROGSection program : pat.getPrograms()) {
+				if (program.getProgramNumber() != 0) {
+					programmes.add(new Programme(program.getProgramNumber(), program.getPmtPid()));
+				}
+			}
+			tablesChanged();
+		}
+
+		private void tablesChanged() {
+			Map<Integer, int[]> map = new HashMap<>();
+			BitSet audioSet = new BitSet();
+			BitSet pcrSet = new BitSet();
+			BitSet used = new BitSet();
+			used.set(0);
+			for (int i = 0; i < programmes.size(); i++) {
+				Programme programme = programmes.get(i);
+				used.set(programme.pmtPid);
+				if (programme.pmt == null) {
+					continue;
+				}
+				int position = 0;
+				for (PMTSection.PMTStream stream : programme.pmt.getStreams()) {
+					used.set(stream.getPid());
+					if (StreamTypes.isAudio(stream.getStreamTypeTag())) {
+						audioSet.set(stream.getPid());
+						map.put(stream.getPid(), new int[] {i, position++});
+					}
+				}
+				used.set(programme.pmt.getPcrPid());
+				pcrSet.set(programme.pmt.getPcrPid());
+			}
+			streams = map;
+			audioPids = audioSet;
+			pcrPids = pcrSet;
+			usedPids = used;
+		}
+
+		BitSet audioPids() {
+			return audioPids == null ? new BitSet() : audioPids;
+		}
+
+		BitSet pcrPids() {
+			return pcrPids == null ? new BitSet() : pcrPids;
+		}
+
+		BitSet usedPids() {
+			return usedPids == null ? new BitSet() : usedPids;
+		}
+	}
+
+	public static Builder builder() {
+		return new Builder();
+	}
+
+	public static final class Builder {
+		private MTSSource video;
+		private MTSSource audio;
+
+		private Builder() {
+		}
+
+		/** The input whose picture, and everything but its audio, is kept. */
+		public Builder video(MTSSource source) {
+			this.video = Objects.requireNonNull(source, "source");
+			return this;
+		}
+
+		/** The input whose audio replaces the video input's. */
+		public Builder audio(MTSSource source) {
+			this.audio = Objects.requireNonNull(source, "source");
+			return this;
+		}
+
+		/** A {@link ResettableMTSSource} when both inputs are. */
+		public ReDubSource build() {
+			Preconditions.checkState(video != null, "no video input");
+			Preconditions.checkState(audio != null, "no audio input");
+			if (video instanceof ResettableMTSSource && audio instanceof ResettableMTSSource) {
+				return new Resettable(video, audio);
+			}
+			return new ReDubSource(video, audio);
+		}
+	}
+
+	private static final class Resettable extends ReDubSource implements ResettableMTSSource {
+		private Resettable(MTSSource video, MTSSource audio) {
+			super(video, audio);
+		}
+
+		/** Resets both inputs and starts over. */
+		@Override
+		public void reset() throws Exception {
+			((ResettableMTSSource) ((ReDubSource) this).videoSource).reset();
+			((ResettableMTSSource) ((ReDubSource) this).audioSource).reset();
+			((ReDubSource) this).start();
+		}
+	}
+}
