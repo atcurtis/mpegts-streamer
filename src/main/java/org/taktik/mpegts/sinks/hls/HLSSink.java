@@ -27,6 +27,7 @@ import org.taktik.mpegts.PATSection;
 import org.taktik.mpegts.PMTSection;
 import org.taktik.mpegts.PROGSection;
 import org.taktik.mpegts.SectionAssembler;
+import org.taktik.mpegts.StreamTypes;
 import org.taktik.mpegts.sinks.MTSSink;
 import org.taktik.mpegts.sinks.VTTCue;
 
@@ -39,7 +40,6 @@ import org.taktik.mpegts.sinks.VTTCue;
  */
 public final class HLSSink implements MTSSink {
 	private static final Logger log = LoggerFactory.getLogger(HLSSink.class);
-	private static final Set<Integer> VIDEO_STREAM_TYPES = Set.of(0x01, 0x02, 0x10, 0x1B, 0x24, 0x42, 0xEA);
 	private static final Pattern OWN_FILES = Pattern.compile(
 			"master\\.m3u8|out_\\d+\\.m3u8|out_\\d+_\\d+\\.ts|subs\\.m3u8|subs_\\d+\\.vtt|(master|out_\\d+|subs)\\.m3u8\\.tmp");
 
@@ -248,7 +248,7 @@ public final class HLSSink implements MTSSink {
 		}
 		for (PMTSection.PMTStream stream : pmt.getStreams()) {
 			pids.set(stream.getPid());
-			if (videoPid < 0 && VIDEO_STREAM_TYPES.contains(stream.getStreamTypeTag())) {
+			if (videoPid < 0 && StreamTypes.isVideo(stream.getStreamTypeTag())) {
 				videoPid = stream.getPid();
 			}
 		}

@@ -65,6 +65,13 @@ make the output drift away from real time.
   wait costs nothing on screen. The original worry, stalling on a slow live
   source, is limited to that 500 ms, and whatever the look-ahead misses falls
   back to B1's rule.
+  - *Option, off by default:* `StreamerBuilder.setTrimAudioAtSplices(true)`
+    drops the outgoing source's audio PES that start after its last video frame
+    ends (`SpliceAudioTrimmer`, on source timestamps, before the retimer), and
+    shifts that PID's continuity counters to close the gap. The video then sets
+    the anchor: with the test file the video gap falls from 0.5 s to one audio
+    PES (0.12 s), audio stays continuous, and the logged pause from 600 ms to
+    120 ms, at the cost of about 0.4 s of tail audio per splice.
 
 Where the rewriting happens (decided in conversation, my proposal):
 

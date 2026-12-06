@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Maps;
@@ -43,6 +44,10 @@ public class Streamer {
 	private final long discontinuityThresholdTicks;
 	private final long maxTimestampLeadTicks;
 	private Retimer retimer;
+	private final boolean trimAudioAtSplices;
+	private SpliceAudioTrimmer trimmer;
+	/** Source-start packets in the buffer: a splice is coming, and the trimmer may look for it. */
+	private final AtomicInteger queuedSourceStarts = new AtomicInteger();
 	private volatile long startNanos;
 	private volatile boolean started;
 
@@ -50,7 +55,8 @@ public class Streamer {
 	private Thread streamingThread;
 
 	private Streamer(MTSSource source, MTSSink sink, int bufferSize, OutputClock clock, Duration discontinuityThreshold,
-			Duration maxTimestampLead) {
+			Duration maxTimestampLead, boolean trimAudioAtSplices) {
+		this.trimAudioAtSplices = trimAudioAtSplices;
 		this.source = source;
 		this.sink = sink;
 		this.bufferSize = bufferSize;
@@ -67,6 +73,8 @@ public class Streamer {
 		endOfSourceReached = false;
 		streamingShouldStop = false;
 		retimer = new Retimer(discontinuityThresholdTicks, maxTimestampLeadTicks, bufferSize);
+		trimmer = trimAudioAtSplices ? new SpliceAudioTrimmer() : null;
+		queuedSourceStarts.set(0);
 		startNanos = clock.nanoTime();
 		Instant outputTimeZero = Instant.now();
 		started = true;
@@ -143,10 +151,15 @@ public class Streamer {
 			}
 
 			if (packet.isSourceStart()) {
+				queuedSourceStarts.decrementAndGet();
 				awaitLookAhead();
 			}
 
 			readProgramTables(packet);
+
+			if (trimmer != null && trimmer.drop(packet, queuedSourceStarts.get() > 0, buffer)) {
+				continue;
+			}
 
 			for (Retimer.Scheduled scheduled : retimer.process(packet, ticksNow(), buffer)) {
 				if (scheduled.sendAtTicks() != Retimer.NO_WAIT) {
@@ -194,6 +207,9 @@ public class Streamer {
 					pmtSection.keySet().removeIf(pmtPid -> !pat.containsProgram(pmtPid));
 					sections.retain(p -> p == 0 || pat.containsProgram(p));
 					retimer.retainPrograms(pat.getProgramPids());
+					if (trimmer != null) {
+						trimmer.retainPrograms(pat.getProgramPids());
+					}
 					notifyPatSection(packet, pat);
 				} else if (pid != 0 && tableId == PMTSection.TABLE_ID) {
 					PMTSection pmt = PMTSection.parse(section.data().duplicate());
@@ -204,6 +220,9 @@ public class Streamer {
 						esPids[i] = streams[i].getPid();
 					}
 					retimer.updateProgram(pid, pmt.getPcrPid(), esPids);
+					if (trimmer != null) {
+						trimmer.updateProgram(pid, pmt);
+					}
 					notifyPmtSection(packet, pmt);
 				}
 			} catch (RuntimeException e) {
@@ -263,6 +282,9 @@ public class Streamer {
 		MTSPacket packet;
 		int packetNumber = 0;
 		while ((packetNumber < bufferSize) && (packet = source.nextPacket()) != null) {
+			if (packet.isSourceStart()) {
+				queuedSourceStarts.incrementAndGet();
+			}
 			buffer.add(packet);
 			packetNumber++;
 		}
@@ -272,6 +294,9 @@ public class Streamer {
 		try {
 			MTSPacket packet;
 			while (!streamingShouldStop && (packet = source.nextPacket()) != null) {
+				if (packet.isSourceStart()) {
+					queuedSourceStarts.incrementAndGet(); // before it can be taken
+				}
 				boolean put = false;
 				while (!put) {
 					try {
@@ -300,6 +325,7 @@ public class Streamer {
 		private OutputClock clock = OutputClock.system();
 		private Duration discontinuityThreshold = Duration.ofSeconds(1);
 		private Duration maxTimestampLead = Duration.ofSeconds(10);
+		private boolean trimAudioAtSplices;
 
 		public StreamerBuilder() {
 			setBufferSize(1000);
@@ -344,6 +370,18 @@ public class Streamer {
 			return this;
 		}
 
+		/**
+		 * Drops the audio that runs on past a source's last video frame, just before the next source
+		 * starts, so the next source's video follows straight on from the last frame instead of
+		 * after a freeze as long as the overrun. Up to that much audio (usually silence or encoder
+		 * padding) is lost at each splice. The audio PES that straddles the last frame's end is kept.
+		 * Defaults to false.
+		 */
+		public StreamerBuilder setTrimAudioAtSplices(boolean trimAudioAtSplices) {
+			this.trimAudioAtSplices = trimAudioAtSplices;
+			return this;
+		}
+
 		/** Replaces the clock, for tests. */
 		StreamerBuilder setClock(OutputClock clock) {
 			this.clock = Preconditions.checkNotNull(clock);
@@ -353,7 +391,8 @@ public class Streamer {
 		public Streamer build() {
 			Preconditions.checkNotNull(sink);
 			Preconditions.checkNotNull(source);
-			return new Streamer(source, sink, bufferSize, clock, discontinuityThreshold, maxTimestampLead);
+			return new Streamer(source, sink, bufferSize, clock, discontinuityThreshold, maxTimestampLead,
+					trimAudioAtSplices);
 		}
 	}
 }

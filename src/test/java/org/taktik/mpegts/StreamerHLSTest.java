@@ -31,8 +31,10 @@ import org.taktik.mpegts.sources.ProgMTSSource;
  * <p>Writes to {@code /dev/shm/hls_live} (or the {@code hls.dir} system property), so the live
  * output can be served and watched while the test runs: open {@code master.m3u8} in VLC. The same
  * stream also goes to UDP, as in {@link StreamerTest} ({@code udp://@:1234}), through a
- * {@link TeeSink}, so the two can be compared at each splice. Takes about as long as the media
- * plays, {@value #LOOPS} × 30 s.
+ * {@link TeeSink}, so the two can be compared at each splice. Audio running past the last video
+ * frame is trimmed at each splice ({@link Streamer.StreamerBuilder#setTrimAudioAtSplices}); run with
+ * {@code -Dtrim.audio=false} to compare without. Takes about as long as the media plays,
+ * {@value #LOOPS} × 30 s.
  */
 public class StreamerHLSTest {
 
@@ -79,7 +81,9 @@ public class StreamerHLSTest {
 				.setTtl(1)
 				.build();
 		TeeSink tee = TeeSink.of(sink, udp);
-		Streamer streamer = Streamer.builder().setSource(source).setSink(tee).build();
+		boolean trim = Boolean.parseBoolean(System.getProperty("trim.audio", "true"));
+		LOGGER.info("Trimming audio at splices: {}", trim);
+		Streamer streamer = Streamer.builder().setSource(source).setSink(tee).setTrimAudioAtSplices(trim).build();
 		streamer.stream();
 		streamer.join();
 		tee.close();

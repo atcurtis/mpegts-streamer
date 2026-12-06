@@ -32,6 +32,10 @@ public class StreamerTimingTest {
 	/** Wraps a source: skips some packets, can corrupt the first, and records each packet's source PCR. */
 	private static final class TestSource implements MTSSource {
 		private final MTSSource inner;
+
+		MTSSource inner() {
+			return inner;
+		}
 		private final IntPredicate skip;
 		private final boolean corruptFirstPat;
 		private final java.util.function.ObjIntConsumer<MTSPacket> tamper;
@@ -195,6 +199,69 @@ public class StreamerTimingTest {
 		long[] video = ptsAroundSplice(sent, 256);
 		long videoStep = video[1] - video[0];
 		assertTrue(videoStep > 0 && videoStep <= 54_000, "video PTS step across the splice: " + videoStep / 90 + " ms");
+	}
+
+	/** Collects packets, each tagged with how many discontinuities the sink had heard of by then. */
+	private static final class TimelineSink implements MTSSink {
+		final List<byte[]> bytes = new ArrayList<>();
+		final List<Integer> timeline = new ArrayList<>();
+		private int discontinuities;
+
+		@Override
+		public void discontinuity() {
+			discontinuities++;
+		}
+
+		@Override
+		public void send(MTSPacket packet) {
+			bytes.add(TestPackets.bytes(packet));
+			timeline.add(discontinuities);
+		}
+
+		@Override
+		public void close() {
+		}
+
+		/** Highest PTS on {@code pid} in {@code timeline}, or its lowest when {@code highest} is false. */
+		long pts(int pid, int timeline, boolean highest) {
+			long result = highest ? Long.MIN_VALUE : Long.MAX_VALUE;
+			for (int i = 0; i < bytes.size(); i++) {
+				Long pts = TestPackets.readPts(bytes.get(i));
+				if (pts != null && TestPackets.pid(bytes.get(i)) == pid && this.timeline.get(i) == timeline) {
+					result = highest ? Math.max(result, pts) : Math.min(result, pts);
+				}
+			}
+			return result;
+		}
+	}
+
+	@Test
+	public void trimmingAudioAtSplicesClosesTheVideoGap() throws Exception {
+		FakeOutputClock clock = new FakeOutputClock(0);
+		TimelineSink sink = new TimelineSink();
+		// A buffer bigger than both copies, so the whole splice is looked ahead at whatever the threads do.
+		Streamer streamer = Streamer.builder().setSource(splice().inner()).setSink(sink).setClock(clock)
+				.setBufferSize(2 * PACKETS_PER_COPY + 10).setTrimAudioAtSplices(true).build();
+		streamer.stream();
+		streamer.join();
+
+		long lastFrame = sink.pts(256, 1, true);
+		long videoStep = sink.pts(256, 2, false) - lastFrame;
+		assertTrue(videoStep > 0 && videoStep <= 12_000, "video PTS step across the splice: " + videoStep / 90 + " ms");
+		assertTrue(sink.pts(257, 1, true) < lastFrame + 3000, "no audio starts after the last frame ends");
+		long audioStep = sink.pts(257, 2, false) - sink.pts(257, 1, true);
+		assertEquals(10_800, audioStep, "audio follows on, one 120 ms PES later");
+
+		int last = -1;
+		for (byte[] p : sink.bytes) {
+			if (TestPackets.pid(p) == 257 && (p[3] & 0x10) != 0) {
+				int cc = p[3] & 0x0f;
+				if (last >= 0) {
+					assertEquals((last + 1) % 16, cc, "audio continuity counters run on across the trim");
+				}
+				last = cc;
+			}
+		}
 	}
 
 	/** Output PCR minus source PCR for each PCR packet, in order. */
