@@ -1,8 +1,7 @@
 package org.taktik.mpegts.sources;
 
-import java.util.Map;
+import java.util.Arrays;
 
-import com.google.common.collect.Maps;
 import org.taktik.mpegts.MTSPacket;
 
 
@@ -18,9 +17,13 @@ import org.taktik.mpegts.MTSPacket;
  */
 public class ContinuityFixer {
 	// Only continuity counters are kept, never packets: packets are rewritten in place downstream.
-	private final Map<Integer, Integer> lastCountersOfCurrentSource = Maps.newHashMap();
-	private final Map<Integer, Integer> lastCountersOfPreviousSource = Maps.newHashMap();
-	private final Map<Integer, Integer> continuityFixes = Maps.newHashMap();
+	// Each is indexed by PID; NONE marks a PID not seen.
+	private static final int PID_COUNT = 0x2000;
+	private static final int NONE = -1;
+	private final int[] lastCountersOfCurrentSource = newPidTable();
+	private final int[] lastCountersOfPreviousSource = newPidTable();
+	/** The amount added to each PID's counters in the current source; NONE until its first packet. */
+	private final int[] continuityFixes = newPidTable();
 	private boolean firstSource = true;
 
 	/**
@@ -30,10 +33,9 @@ public class ContinuityFixer {
 	 * Call this method after the last packet of the current source and before the first packet of the next source.
 	 */
 	public void nextSource() {
-		lastCountersOfPreviousSource.clear();
-		lastCountersOfPreviousSource.putAll(lastCountersOfCurrentSource);
-		lastCountersOfCurrentSource.clear();
-		continuityFixes.clear();
+		System.arraycopy(lastCountersOfCurrentSource, 0, lastCountersOfPreviousSource, 0, PID_COUNT);
+		Arrays.fill(lastCountersOfCurrentSource, NONE);
+		Arrays.fill(continuityFixes, NONE);
 		firstSource = false;
 	}
 
@@ -47,17 +49,25 @@ public class ContinuityFixer {
 	public void fixContinuity(MTSPacket tsPacket) {
 		int pid = tsPacket.getPid();
 		if (!firstSource) {
-			Integer fix = continuityFixes.get(pid);
-			if (fix == null) {
-				Integer last = lastCountersOfPreviousSource.get(pid);
-				fix = last == null ? 0 : last - tsPacket.getContinuityCounter();
+			int fix = continuityFixes[pid];
+			if (fix == NONE) {
+				int last = lastCountersOfPreviousSource[pid];
+				// Kept in 0..15, so it can't be mistaken for NONE.
+				fix = last == NONE ? 0 : last - tsPacket.getContinuityCounter();
 				if (tsPacket.isContainsPayload()) {
 					fix++;
 				}
-				continuityFixes.put(pid, fix);
+				fix = Math.floorMod(fix, 16);
+				continuityFixes[pid] = fix;
 			}
 			tsPacket.setContinuityCounter(Math.floorMod(tsPacket.getContinuityCounter() + fix, 16));
 		}
-		lastCountersOfCurrentSource.put(pid, tsPacket.getContinuityCounter());
+		lastCountersOfCurrentSource[pid] = tsPacket.getContinuityCounter();
+	}
+
+	private static int[] newPidTable() {
+		int[] table = new int[PID_COUNT];
+		Arrays.fill(table, NONE);
+		return table;
 	}
 }

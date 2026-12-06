@@ -3,6 +3,7 @@ package org.taktik.mpegts;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
@@ -69,7 +70,8 @@ final class Retimer {
 	private final int maxHeldPackets;
 	private final Map<Integer, Program> programsByPmtPid = new HashMap<>();
 	private final Map<Integer, Clock> clocksByPcrPid = new HashMap<>();
-	private final Map<Integer, Clock> clocksByPid = new HashMap<>();
+	/** Indexed by PID: the clock of each PID in a known program, or null. */
+	private final Clock[] clocksByPid = new Clock[0x2000];
 	private long latestSentTicks;
 	private Long sharedAnchor;
 	private long reanchorCount;
@@ -125,17 +127,17 @@ final class Retimer {
 
 	private void rebuildPidMap() {
 		Map<Integer, Clock> clocks = new HashMap<>();
-		clocksByPid.clear();
+		Arrays.fill(clocksByPid, null);
 		for (Program program : programsByPmtPid.values()) {
 			Clock clock = null;
 			if (program.pcrPid != NULL_PID) {
 				clock = clocks.computeIfAbsent(program.pcrPid,
 						pid -> clocksByPcrPid.getOrDefault(pid, new Clock(pid)));
-				clocksByPid.put(program.pcrPid, clock);
+				clocksByPid[program.pcrPid] = clock;
 			}
 			for (int pid : program.esPids) {
 				if (clock != null) {
-					clocksByPid.put(pid, clock);
+					clocksByPid[pid] = clock;
 				}
 			}
 		}
@@ -157,7 +159,7 @@ final class Retimer {
 		if (packet.isSourceStart()) {
 			discontinuity("new source");
 		}
-		Clock clock = clocksByPid.get(packet.getPid());
+		Clock clock = clocksByPid[packet.getPid()];
 		if (clock == null) {
 			if (hasTimestamps(packet)) {
 				// Its clock is not mapped onto ours (e.g. media before its PAT/PMT): drop it.

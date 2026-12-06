@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -77,7 +78,8 @@ public final class HLSSink implements MTSSink {
 
 	private List<VariantSegmenter> segmenters;
 	/** PMT PID to variant index, from the latest PAT. */
-	private final Map<Integer, Integer> variantByPmtPid = new HashMap<>();
+	/** Indexed by PID: the variant whose PMT is on that PID in the latest PAT, or -1. */
+	private final int[] variantByPmtPid = new int[0x2000];
 	private final Map<Integer, PmtAssembly> assemblies = new HashMap<>();
 	/** Indices of the variants whose program the latest PAT lists. */
 	private final BitSet present = new BitSet();
@@ -88,6 +90,7 @@ public final class HLSSink implements MTSSink {
 	private boolean closed;
 
 	private HLSSink(Builder b) {
+		Arrays.fill(variantByPmtPid, -1);
 		this.dir = b.outputDir;
 		this.segmentTicks = ticks(b.segmentDuration);
 		this.maxSegmentTicks = ticks(b.maxSegmentDuration);
@@ -212,7 +215,7 @@ public final class HLSSink implements MTSSink {
 		for (PROGSection program : pat.getPrograms()) {
 			pmtPidByProgram.put(program.getProgramNumber(), program.getPmtPid());
 		}
-		variantByPmtPid.clear();
+		Arrays.fill(variantByPmtPid, -1);
 		present.clear();
 		for (int i = 0; i < variants.size(); i++) {
 			Integer pmtPid = pmtPidByProgram.get(variants.get(i).programNumber());
@@ -224,16 +227,16 @@ public final class HLSSink implements MTSSink {
 				}
 				continue;
 			}
-			variantByPmtPid.put(pmtPid, i);
+			variantByPmtPid[pmtPid] = i;
 			present.set(i);
 		}
-		assemblies.keySet().retainAll(variantByPmtPid.keySet());
+		assemblies.keySet().removeIf(pid -> variantByPmtPid[pid] < 0);
 	}
 
 	@Override
 	public void notifyPmtSection(MTSPacket packet, PMTSection pmt) {
-		Integer index = variantByPmtPid.get(packet.getPid());
-		if (index != null) {
+		int index = variantByPmtPid[packet.getPid()];
+		if (index >= 0) {
 			applyPmt(index, packet.getPid(), pmt);
 		}
 	}
@@ -268,8 +271,8 @@ public final class HLSSink implements MTSSink {
 			start(Instant.now());
 		}
 		int pid = packet.getPid();
-		Integer pmtVariant = variantByPmtPid.get(pid);
-		if (pmtVariant != null) {
+		int pmtVariant = variantByPmtPid[pid];
+		if (pmtVariant >= 0) {
 			collectPmt(pmtVariant, packet);
 		}
 		for (int i = 0; i < segmenters.size(); i++) {
