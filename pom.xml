@@ -53,6 +53,13 @@
             <version>33.7.2-android</version>
         </dependency>
 
+        <!-- Source: https://mvnrepository.com/artifact/io.lindstrom/m3u8-parser -->
+        <dependency>
+            <groupId>io.lindstrom</groupId>
+            <artifactId>m3u8-parser</artifactId>
+            <version>0.30</version>
+        </dependency>
+
         <!-- Source: https://mvnrepository.com/artifact/org.junit.jupiter/junit-jupiter-api -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>

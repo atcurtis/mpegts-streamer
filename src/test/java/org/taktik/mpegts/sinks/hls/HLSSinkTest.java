@@ -174,8 +174,8 @@ public class HLSSinkTest {
 				#EXTM3U
 				#EXT-X-VERSION:6
 				#EXT-X-INDEPENDENT-SEGMENTS
-				#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="subs.m3u8"
-				#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=640x360,CODECS="avc1.64001f,mp4a.40.2",SUBTITLES="subs"
+				#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8",GROUP-ID="subs",LANGUAGE="en",NAME="English",DEFAULT=YES,AUTOSELECT=YES
+				#EXT-X-STREAM-INF:BANDWIDTH=1500000,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=640x360,SUBTITLES="subs"
 				out_0.m3u8
 				#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=320x180,SUBTITLES="subs"
 				out_1.m3u8
@@ -220,7 +220,7 @@ public class HLSSinkTest {
 	public void seamlessReanchorIsNotMarkedWhenAllowed() throws Exception {
 		String text = acrossReanchor(twoVariants().maxSeamlessGap(Duration.ofMillis(100)).build(), gap(50), () -> { });
 		assertFalse(text.contains("#EXT-X-DISCONTINUITY\n"), text);
-		assertTrue(text.contains("#EXTINF:2.000,\nout_0_0.ts"), "no cut forced at the re-anchor:\n" + text);
+		assertTrue(text.contains("#EXTINF:2.0,\nout_0_0.ts"), "no cut forced at the re-anchor:\n" + text);
 		assertEquals(read("out_0.m3u8").replace("out_0_", "out_1_"), read("out_1.m3u8"), "variants stay aligned");
 	}
 
@@ -263,7 +263,7 @@ public class HLSSinkTest {
 		driver.sink.close();
 		for (String name : List.of("out_0", "out_1")) {
 			String text = read(name + ".m3u8");
-			assertTrue(text.contains("#EXTINF:1.000,\n" + name + "_0.ts"), text);
+			assertTrue(text.contains("#EXTINF:1.0,\n" + name + "_0.ts"), text);
 			int disc = text.indexOf("#EXT-X-DISCONTINUITY\n");
 			assertTrue(disc > text.indexOf(name + "_0.ts") && disc < text.indexOf(name + "_1.ts"), text);
 		}
@@ -354,7 +354,7 @@ public class HLSSinkTest {
 		second.sink.close();
 		assertTrue(read("out_0.m3u8").contains("out_0_3.ts"), read("out_0.m3u8"));
 		String text = read("out_1.m3u8");
-		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n#EXTINF:2.000,\nout_1_3.ts\n"), text);
+		assertTrue(text.matches("(?s).*#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:[^\n]*\n#EXTINF:2.0,\nout_1_3.ts\n.*"), text);
 		assertFalse(text.contains("out_1_2.ts"), text);
 	}
 

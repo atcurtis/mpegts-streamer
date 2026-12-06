@@ -1,16 +1,19 @@
 package org.taktik.mpegts.sinks.hls;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import io.lindstrom.m3u8.model.MediaSegment;
+import io.lindstrom.m3u8.parser.MediaPlaylistParser;
+import io.lindstrom.m3u8.parser.ParsingMode;
+import io.lindstrom.m3u8.parser.PlaylistParserException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -24,8 +27,6 @@ import org.slf4j.LoggerFactory;
  */
 final class MediaPlaylist {
 	private static final Logger log = LoggerFactory.getLogger(MediaPlaylist.class);
-	private static final DateTimeFormatter DATE_TIME =
-			DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX").withZone(ZoneOffset.UTC);
 	private static final Pattern FILE_NUMBER = Pattern.compile("_(\\d+)\\.[A-Za-z0-9]+$");
 
 	private final int playlistSize;
@@ -104,25 +105,31 @@ final class MediaPlaylist {
 	}
 
 	String render() {
-		StringBuilder text = new StringBuilder();
-		text.append("#EXTM3U\n");
-		text.append("#EXT-X-VERSION:6\n");
-		text.append("#EXT-X-TARGETDURATION:").append(targetDurationSeconds).append('\n');
-		text.append("#EXT-X-MEDIA-SEQUENCE:").append(mediaSequence).append('\n');
-		text.append("#EXT-X-DISCONTINUITY-SEQUENCE:").append(discontinuitySequence).append('\n');
-		text.append("#EXT-X-INDEPENDENT-SEGMENTS\n");
+		io.lindstrom.m3u8.model.MediaPlaylist.Builder builder = io.lindstrom.m3u8.model.MediaPlaylist.builder()
+				.version(6)
+				.independentSegments(true)
+				.targetDuration(targetDurationSeconds)
+				.mediaSequence(mediaSequence)
+				.discontinuitySequence(discontinuitySequence)
+				.ongoing(!ended);
 		for (SegmentInfo segment : window) {
-			text.append("#EXT-X-PROGRAM-DATE-TIME:").append(DATE_TIME.format(segment.programDateTime())).append('\n');
-			if (segment.discontinuity()) {
-				text.append("#EXT-X-DISCONTINUITY\n");
-			}
-			text.append(String.format(Locale.ROOT, "#EXTINF:%.3f,", segment.durationSeconds())).append('\n');
-			text.append(segment.fileName()).append('\n');
+			builder.addMediaSegments(MediaSegment.builder()
+					.programDateTime(OffsetDateTime.ofInstant(segment.programDateTime(), ZoneOffset.UTC))
+					.discontinuity(segment.discontinuity())
+					.duration(Math.round(segment.durationSeconds() * 1000) / 1000.0)
+					.uri(segment.fileName())
+					.build());
 		}
-		if (ended) {
-			text.append("#EXT-X-ENDLIST\n");
+		return trimTrailingBlankLines(new MediaPlaylistParser().writePlaylistAsString(builder.build()));
+	}
+
+	/** The library ends its text with an empty line; playlists here end with a single newline. */
+	static String trimTrailingBlankLines(String text) {
+		int end = text.length();
+		while (end > 0 && text.charAt(end - 1) == '\n') {
+			end--;
 		}
-		return text.toString();
+		return text.substring(0, end) + "\n";
 	}
 
 	/**
@@ -134,49 +141,23 @@ final class MediaPlaylist {
 			int targetDurationSeconds) {
 		MediaPlaylist playlist = new MediaPlaylist(playlistSize, retainedSegments, targetDurationSeconds);
 		try {
-			List<String> lines = existingText.lines().map(String::strip).filter(l -> !l.isEmpty()).toList();
-			if (lines.isEmpty() || !lines.get(0).equals("#EXTM3U")) {
-				throw new IllegalArgumentException("not an M3U playlist");
-			}
-			Long mediaSequence = null;
-			long discontinuitySequence = 0;
+			io.lindstrom.m3u8.model.MediaPlaylist existing =
+					new MediaPlaylistParser(ParsingMode.STRICT).readPlaylist(existingText);
+			long mediaSequence = existing.mediaSequence();
 			List<SegmentInfo> segments = new ArrayList<>();
-			Instant dateTime = null;
-			boolean discontinuity = false;
-			Double duration = null;
-			for (String line : lines.subList(1, lines.size())) {
-				if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
-					mediaSequence = Long.parseLong(value(line));
-				} else if (line.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:")) {
-					discontinuitySequence = Long.parseLong(value(line));
-				} else if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) {
-					dateTime = DATE_TIME.parse(value(line), Instant::from);
-				} else if (line.equals("#EXT-X-DISCONTINUITY")) {
-					discontinuity = true;
-				} else if (line.startsWith("#EXTINF:")) {
-					String v = value(line);
-					int comma = v.indexOf(',');
-					duration = Double.parseDouble(comma >= 0 ? v.substring(0, comma) : v);
-				} else if (!line.startsWith("#")) {
-					if (duration == null || dateTime == null || mediaSequence == null) {
-						throw new IllegalArgumentException("segment " + line + " lacks EXTINF, PROGRAM-DATE-TIME or MEDIA-SEQUENCE");
-					}
-					long sequence = mediaSequence + segments.size();
-					Matcher m = FILE_NUMBER.matcher(line);
-					if (m.find()) {
-						sequence = Long.parseLong(m.group(1));
-					}
-					segments.add(new SegmentInfo(sequence, line, duration, discontinuity, dateTime));
-					dateTime = null;
-					discontinuity = false;
-					duration = null;
+			for (MediaSegment segment : existing.mediaSegments()) {
+				Instant dateTime = segment.programDateTime()
+						.orElseThrow(() -> new IllegalArgumentException("segment " + segment.uri() + " lacks PROGRAM-DATE-TIME"))
+						.toInstant();
+				long sequence = mediaSequence + segments.size();
+				Matcher m = FILE_NUMBER.matcher(segment.uri());
+				if (m.find()) {
+					sequence = Long.parseLong(m.group(1));
 				}
-			}
-			if (mediaSequence == null) {
-				throw new IllegalArgumentException("no EXT-X-MEDIA-SEQUENCE");
+				segments.add(new SegmentInfo(sequence, segment.uri(), segment.duration(), segment.discontinuity(), dateTime));
 			}
 			playlist.mediaSequence = mediaSequence;
-			playlist.discontinuitySequence = discontinuitySequence;
+			playlist.discontinuitySequence = existing.discontinuitySequence();
 			playlist.nextSequence = mediaSequence + segments.size();
 			for (SegmentInfo segment : segments) {
 				playlist.window.addLast(segment);
@@ -190,15 +171,11 @@ final class MediaPlaylist {
 				}
 				playlist.toDelete.add(gone.fileName());
 			}
-		} catch (RuntimeException e) {
+		} catch (RuntimeException | PlaylistParserException e) {
 			log.warn("Can't continue the existing playlist; starting afresh: {}", e.toString());
 			return Optional.empty();
 		}
 		playlist.nextIsDiscontinuity = true;
 		return Optional.of(playlist);
-	}
-
-	private static String value(String line) {
-		return line.substring(line.indexOf(':') + 1);
 	}
 }

@@ -32,15 +32,14 @@ public class MediaPlaylistTest {
 		assertEquals("""
 				#EXTM3U
 				#EXT-X-VERSION:6
+				#EXT-X-INDEPENDENT-SEGMENTS
 				#EXT-X-TARGETDURATION:6
 				#EXT-X-MEDIA-SEQUENCE:0
-				#EXT-X-DISCONTINUITY-SEQUENCE:0
-				#EXT-X-INDEPENDENT-SEGMENTS
-				#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:00.000Z
-				#EXTINF:2.000,
+				#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:00Z
+				#EXTINF:2.0,
 				out_0_0.ts
-				#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:02.000Z
-				#EXTINF:2.000,
+				#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:02Z
+				#EXTINF:2.0,
 				out_0_1.ts
 				""", playlist.render());
 	}
@@ -61,7 +60,7 @@ public class MediaPlaylistTest {
 		playlist.add(seg(playlist, false));
 		playlist.add(seg(playlist, true));
 		playlist.add(seg(playlist, false));
-		assertTrue(playlist.render().contains("#EXT-X-DISCONTINUITY-SEQUENCE:0\n"));
+		assertFalse(playlist.render().contains("#EXT-X-DISCONTINUITY-SEQUENCE:"), "0, the default, is left out");
 		assertEquals(1, playlist.render().lines().filter("#EXT-X-DISCONTINUITY"::equals).count());
 		addN(playlist, 2); // segments 0 and 1 leave; 1 was a discontinuity
 		String text = playlist.render();
@@ -70,13 +69,13 @@ public class MediaPlaylistTest {
 	}
 
 	@Test
-	public void discontinuityTagFollowsProgramDateTime() {
+	public void discontinuityTagPrecedesProgramDateTime() {
 		MediaPlaylist playlist = new MediaPlaylist(3, 3, 6);
 		playlist.add(seg(playlist, true));
 		List<String> lines = playlist.render().lines().toList();
 		int tag = lines.indexOf("#EXT-X-DISCONTINUITY");
-		assertTrue(lines.get(tag - 1).startsWith("#EXT-X-PROGRAM-DATE-TIME:"));
-		assertTrue(lines.get(tag + 1).startsWith("#EXTINF:"));
+		assertTrue(lines.get(tag + 1).startsWith("#EXT-X-PROGRAM-DATE-TIME:"));
+		assertTrue(lines.get(tag + 2).startsWith("#EXTINF:"));
 	}
 
 	@Test
@@ -153,8 +152,8 @@ public class MediaPlaylistTest {
 		String text = resumed.render();
 		assertFalse(text.contains("#EXT-X-ENDLIST"), text);
 		assertTrue(text.contains("#EXT-X-MEDIA-SEQUENCE:2\n"), text);
-		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n#EXTINF:2.000,\nout_0_4.ts\n"), text);
-		assertTrue(text.contains("#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:04.000Z\n#EXTINF:2.000,\nout_0_2.ts"), text);
+		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:08Z\n#EXTINF:2.0,\nout_0_4.ts\n"), text);
+		assertTrue(text.contains("#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:04Z\n#EXTINF:2.0,\nout_0_2.ts"), text);
 		resumed.add(seg(resumed, false));
 		assertEquals(List.of(), resumed.takeFilesToDelete());
 	}
@@ -166,6 +165,34 @@ public class MediaPlaylistTest {
 		addN(playlist, 2);
 		MediaPlaylist resumed = MediaPlaylist.resume(playlist.render(), 2, 2, 6).orElseThrow();
 		assertTrue(resumed.render().contains("#EXT-X-DISCONTINUITY-SEQUENCE:1\n"), resumed.render());
+	}
+
+	@Test
+	public void resumesFromAPlaylistInTheOldFormat() {
+		String old = """
+				#EXTM3U
+				#EXT-X-VERSION:6
+				#EXT-X-TARGETDURATION:6
+				#EXT-X-MEDIA-SEQUENCE:2
+				#EXT-X-DISCONTINUITY-SEQUENCE:1
+				#EXT-X-INDEPENDENT-SEGMENTS
+				#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:04.000Z
+				#EXTINF:2.000,
+				out_0_2.ts
+				#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:06.000Z
+				#EXT-X-DISCONTINUITY
+				#EXTINF:1.040,
+				out_0_3.ts
+				#EXT-X-ENDLIST
+				""";
+		MediaPlaylist resumed = MediaPlaylist.resume(old, 5, 5, 6).orElseThrow();
+		assertEquals(4, resumed.nextSequence());
+		String text = resumed.render();
+		assertTrue(text.contains("#EXT-X-MEDIA-SEQUENCE:2\n"), text);
+		assertTrue(text.contains("#EXT-X-DISCONTINUITY-SEQUENCE:1\n"), text);
+		assertTrue(text.contains("#EXTINF:1.04,\nout_0_3.ts\n"), text);
+		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:06Z\n"), text);
+		assertFalse(text.contains("#EXT-X-ENDLIST"), text);
 	}
 
 	@Test

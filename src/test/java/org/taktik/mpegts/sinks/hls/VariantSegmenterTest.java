@@ -124,10 +124,10 @@ public class VariantSegmenterTest {
 		assertEquals(List.of(0L, TWO_S), cuts.stream().map(VariantSegmenter.Cut::startPts90k).toList());
 		assertEquals(List.of(0L, 1L), cuts.stream().map(VariantSegmenter.Cut::sequence).toList());
 		assertEquals(TWO_S, cuts.get(1).previousEndPts90k());
-		assertTrue(playlistText().contains("#EXTINF:2.000,\nout_0_0.ts\n"), playlistText());
+		assertTrue(playlistText().contains("#EXTINF:2.0,\nout_0_0.ts\n"), playlistText());
 		segmenter.close();
 		// The last segment is measured by its content: up to the last frame plus one frame.
-		assertTrue(playlistText().contains("#EXTINF:1.040,\nout_0_1.ts\n"), playlistText());
+		assertTrue(playlistText().contains("#EXTINF:1.04,\nout_0_1.ts\n"), playlistText());
 	}
 
 	@Test
@@ -142,10 +142,11 @@ public class VariantSegmenterTest {
 		assertEquals(TWO_S, cuts.get(1).previousEndPts90k(), "the gap isn't part of the previous segment");
 		assertEquals(0, cuts.get(0).previousEndPts90k());
 		String text = playlistText();
-		assertTrue(text.contains("#EXTINF:2.000,\nout_0_0.ts\n"), "the gap isn't counted: " + text);
+		assertTrue(text.contains("#EXTINF:2.0,\nout_0_0.ts\n"), "the gap isn't counted: " + text);
 		segmenter.close();
-		assertTrue(playlistText().contains("#EXT-X-DISCONTINUITY\n#EXTINF:0.440,\nout_0_1.ts\n"), playlistText());
-		assertFalse(playlistText().startsWith("#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:00.000Z\n#EXT-X-DISCONTINUITY"));
+		assertTrue(playlistText().matches("(?s).*#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:[^\n]*\n#EXTINF:0.44,\nout_0_1.ts\n.*"), playlistText());
+		String beforeFirst = playlistText().substring(0, playlistText().indexOf("out_0_0.ts"));
+		assertFalse(beforeFirst.contains("#EXT-X-DISCONTINUITY\n"), "the first segment isn't tagged: " + beforeFirst);
 	}
 
 	@Test
@@ -170,14 +171,14 @@ public class VariantSegmenterTest {
 	@Test
 	public void programDateTimeFollowsPts() throws Exception {
 		frames(TWO_S, 2 * TWO_S, 90_000);
-		assertTrue(playlistText().contains("#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:02.000Z\n#EXTINF:2.000,\nout_0_0.ts"), playlistText());
+		assertTrue(playlistText().contains("#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:02Z\n#EXTINF:2.0,\nout_0_0.ts"), playlistText());
 	}
 
 	@Test
 	public void overlongSegmentIsStillCutAtKeyFrame() throws Exception {
 		frames(0, 720_000, 720_000);
 		assertEquals(List.of(0L, 720_000L), cuts.stream().map(VariantSegmenter.Cut::startPts90k).toList());
-		assertTrue(playlistText().contains("#EXTINF:8.000,\nout_0_0.ts"), playlistText());
+		assertTrue(playlistText().contains("#EXTINF:8.0,\nout_0_0.ts"), playlistText());
 	}
 
 	@Test
@@ -196,7 +197,7 @@ public class VariantSegmenterTest {
 		assertTrue(text.contains("out_0_0.ts\n") && text.contains("out_0_1.ts\n"), text);
 		assertFalse(text.contains("out_0_2.ts"), text);
 		assertFalse(Files.exists(dir.resolve("out_0_2.ts")));
-		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n#EXTINF:1.000,\nout_0_3.ts\n"), text);
+		assertTrue(text.matches("(?s).*#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:[^\n]*\n#EXTINF:1.0,\nout_0_3.ts\n.*"), text);
 		assertEquals(4, playlist.nextSequence(), "segment 4 is open; 2 was abandoned");
 	}
 
@@ -218,7 +219,7 @@ public class VariantSegmenterTest {
 				"the failed segment's cut is still reported, so subtitles keep the same numbers");
 		String text = playlistText();
 		assertFalse(text.contains("out_0_1.ts"), text);
-		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n#EXTINF:2.000,\nout_0_2.ts\n"), text);
+		assertTrue(text.matches("(?s).*#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:[^\n]*\n#EXTINF:2.0,\nout_0_2.ts\n.*"), text);
 		assertEquals(2 * TWO_S, TestPackets.readPts(packets("out_0_2.ts").get(2)));
 	}
 

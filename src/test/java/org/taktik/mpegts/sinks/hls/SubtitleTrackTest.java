@@ -123,9 +123,9 @@ public class SubtitleTrackTest {
 		outputTime(102);
 		track.close(102 * S);
 		String text = playlist();
-		assertTrue(text.contains("#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:00.000Z\n#EXTINF:2.000,\nsubs_0.vtt\n"), text);
-		assertTrue(text.contains("#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:02.000Z\n#EXTINF:1.333,\nsubs_1.vtt\n"), text);
-		assertTrue(text.contains("#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:01:40.000Z\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000,\nsubs_3.vtt\n#EXT-X-ENDLIST\n"), text);
+		assertTrue(text.contains("#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:00Z\n#EXTINF:2.0,\nsubs_0.vtt\n"), text);
+		assertTrue(text.contains("#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:00:02Z\n#EXTINF:1.333,\nsubs_1.vtt\n"), text);
+		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-12-06T10:01:40Z\n#EXTINF:2.0,\nsubs_3.vtt\n#EXT-X-ENDLIST\n"), text);
 		assertFalse(text.contains("subs_2"));
 	}
 
@@ -138,7 +138,7 @@ public class SubtitleTrackTest {
 		track.close(-1);
 		assertTrue(Files.exists(dir.resolve("subs_0.vtt")));
 		assertTrue(vtt(1).contains("last"), "the open interval ends at the last output time");
-		assertTrue(playlist().contains("#EXTINF:1.000,\nsubs_1.vtt\n#EXT-X-ENDLIST\n"), playlist());
+		assertTrue(playlist().contains("#EXTINF:1.0,\nsubs_1.vtt\n#EXT-X-ENDLIST\n"), playlist());
 	}
 
 	@Test
