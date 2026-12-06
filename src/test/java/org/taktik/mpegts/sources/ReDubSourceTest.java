@@ -772,4 +772,317 @@ public class ReDubSourceTest {
 		assertTrue(Math.abs(a.get(countA) - end) <= 1, "first after the loop " + a.get(countA) + " vs " + end);
 		assertTrue(Math.abs(b.get(countB) - end) <= 1, "first after the loop " + b.get(countB) + " vs " + end);
 	}
+
+	// ---- Table changes ----------------------------------------------------------------------------
+
+	/** {@code sources} played one after the other, each start marked as a source start. */
+	private static MTSSource spliced(MTSSource... sources) {
+		ProgMTSSource.ProgMTSSourceBuilder builder = ProgMTSSource.builder();
+		for (MTSSource source : sources) {
+			builder.addSource(source);
+		}
+		return builder.build();
+	}
+
+	/** A PMT section and the position in the output of its last packet. */
+	private record PmtAt(int at, PMTSection pmt) {
+		List<Integer> audio() {
+			return Arrays.stream(pmt.getStreams()).filter(s -> StreamTypes.isAudio(s.getStreamTypeTag()))
+					.map(PMTSection.PMTStream::getPid).toList();
+		}
+	}
+
+	private static List<PmtAt> pmtsAt(List<MTSPacket> packets, int pid) {
+		SectionAssembler assembler = new SectionAssembler();
+		List<PmtAt> pmts = new ArrayList<>();
+		for (int n = 0; n < packets.size(); n++) {
+			if (packets.get(n).getPid() == pid) {
+				for (SectionAssembler.Section s : assembler.accept(packets.get(n))) {
+					pmts.add(new PmtAt(n, PMTSection.parse(s.data().duplicate())));
+				}
+			}
+		}
+		return pmts;
+	}
+
+	/** Every step between output audio PTS is one PES duration, ± 1. */
+	private static void assertPesStepsRun(List<Long> pts) {
+		double pes = ReDubStreams.audioTime(1) / 300.0;
+		for (int k = 1; k < pts.size(); k++) {
+			long step = pts.get(k) - pts.get(k - 1);
+			assertTrue(Math.abs(step - pes) <= 1, "PES " + k + " step " + step + " vs " + pes);
+		}
+	}
+
+	@Test
+	public void pcrOnARemovedAudioPidIsKept() throws Exception {
+		List<Long> in = onPid(drain(ReDubStreams.videoPcrOnAudio(50)), 0x101).stream().map(TestPackets::readPcr)
+				.filter(java.util.Objects::nonNull).toList();
+		assertEquals(50, in.size());
+		List<MTSPacket> out = drain(ReDubStreams.videoPcrOnAudio(50), ReDubStreams.audio(1, 60, AUDIO_PCR));
+		List<MTSPacket> kept = onPid(out, 0x101);
+		assertEquals(in, kept.stream().map(TestPackets::readPcr).toList());
+		for (MTSPacket p : kept) {
+			assertFalse(p.isContainsPayload());
+			assertEquals(kept.get(0).getContinuityCounter(), p.getContinuityCounter());
+		}
+		List<PMTSection> sections = pmts(out, ReDubStreams.pmtPid(0));
+		assertFalse(sections.isEmpty());
+		for (PMTSection pmt : sections) {
+			assertEquals(0x101, pmt.getPcrPid());
+			assertTrue(Arrays.stream(pmt.getStreams()).noneMatch(s -> s.getPid() == 0x101));
+		}
+		List<Integer> audio = audioPids(out, 1);
+		assertEquals(1, audio.size());
+		assertFalse(onPid(out, audio.get(0)).isEmpty());
+	}
+
+	@Test
+	public void audioPmtChangeKeepsPidsByPosition() throws Exception {
+		assertSoundtrackCarriesOn(ReDubStreams.audioOn(20, AUDIO_PCR, ReDubStreams.videoPid(0), 0x1a1));
+	}
+
+	/** As {@link #audioPmtChangeKeepsPidsByPosition}, but the copy's PCR moves too, to 0x1A0. */
+	@Test
+	public void audioPcrPidChangeIsFollowed() throws Exception {
+		assertSoundtrackCarriesOn(ReDubStreams.audioOn(20, AUDIO_PCR, 0x1a0, 0x1a1));
+	}
+
+	/** The audio is audio(1, 20) spliced to {@code next}: one output audio PID, unbroken. */
+	private void assertSoundtrackCarriesOn(MTSSource next) throws Exception {
+		List<MTSPacket> out = drain(ReDubStreams.video(1, 100), spliced(ReDubStreams.audio(1, 20, AUDIO_PCR), next));
+		List<PMTSection> sections = pmts(out, ReDubStreams.pmtPid(0));
+		int pid = audioPids(out, 1).get(0);
+		for (PMTSection pmt : sections) {
+			assertEquals(0, pmt.getVersionNumber());
+			assertEquals(List.of(pid), new PmtAt(0, pmt).audio());
+		}
+		int loopPes = ptsOn(drain(ReDubStreams.audio(1, 20, AUDIO_PCR)), 0x101).size();
+		List<Long> pts = ptsOn(out, pid);
+		assertTrue(pts.size() > loopPes + 1, "PES sent: " + pts.size());
+		assertPesStepsRun(pts);
+		assertCcsRun(onPid(out, pid));
+	}
+
+	/**
+	 * The video's PMT changes while its packets are held before ready (the audio starts 10 frames after
+	 * its first PCR): 0x101 is audio before the change and private data after it. Each packet goes by
+	 * the PMT as of itself: the audio before the change is dropped, the private data after it kept.
+	 */
+	@Test
+	public void videoPmtChangeAppliesFromItself() throws Exception {
+		List<MTSPacket> out = drain(ReDubStreams.videoPmtChange(50, 3),
+				ReDubStreams.audio(1, 60, AUDIO_PCR, ReDubStreams.LEAD, 10));
+		List<MTSPacket> on = onPid(out, 0x101);
+		assertEquals(47, on.size());
+		assertTrue(on.stream().noneMatch(MTSPacket::isPayloadUnitStartIndicator));
+		assertTrue(onPid(out, 0x1a1).isEmpty());
+		List<PmtAt> sections = pmtsAt(out, ReDubStreams.pmtPid(0));
+		assertEquals(2, sections.size());
+		assertTrue(Arrays.stream(sections.get(1).pmt().getStreams()).anyMatch(s -> s.getPid() == 0x101
+				&& s.getStreamTypeTag() == 0x06));
+		assertEquals(sections.get(0).audio(), sections.get(1).audio());
+	}
+
+	@Test
+	public void extraAudioStreamIsAddedAndVersionBumps() throws Exception {
+		MTSSource audio = spliced(ReDubStreams.audio(1, 20, AUDIO_PCR), ReDubStreams.audioTwoStreams(20, AUDIO_PCR),
+				ReDubStreams.audio(1, 20, AUDIO_PCR));
+		List<MTSPacket> out = drain(ReDubStreams.video(1, 100), audio);
+		List<PmtAt> sections = pmtsAt(out, ReDubStreams.pmtPid(0));
+		assertEquals(List.of(0, 1, 2), sections.stream().map(s -> s.pmt().getVersionNumber()).toList());
+		int first = sections.get(0).audio().get(0);
+		assertEquals(List.of(first), sections.get(0).audio());
+		assertEquals(2, sections.get(1).audio().size());
+		assertEquals(first, sections.get(1).audio().get(0));
+		int second = sections.get(1).audio().get(1);
+		assertNotEquals(first, second);
+		assertEquals(List.of(first), sections.get(2).audio());
+		// The second stream is sent only while the PMT lists it.
+		List<Integer> on = new ArrayList<>();
+		for (int n = 0; n < out.size(); n++) {
+			if (out.get(n).getPid() == second) {
+				on.add(n);
+			}
+		}
+		assertFalse(on.isEmpty());
+		assertTrue(on.get(0) > sections.get(1).at() && on.get(on.size() - 1) < sections.get(2).at(), on.toString());
+		assertCcsRun(onPid(out, first));
+		assertCcsRun(onPid(out, second));
+		assertTrue(ptsOn(out, first).stream().anyMatch(java.util.Objects::nonNull));
+		List<Long> afterAll = new ArrayList<>();
+		for (int n = sections.get(2).at(); n < out.size(); n++) {
+			if (out.get(n).getPid() == first && TestPackets.readPts(out.get(n)) != null) {
+				afterAll.add(TestPackets.readPts(out.get(n)));
+			}
+		}
+		assertFalse(afterAll.isEmpty(), "audio after the last PMT");
+	}
+
+	@Test
+	public void videoPidClashMovesTheAudio() throws Exception {
+		Logger pmtLog = (Logger) LoggerFactory.getLogger(ReDubPmts.class);
+		pmtLog.addAppender(logged);
+		try {
+			int clash = ReDubPmts.FIRST_AUDIO_PID;
+			MTSSource video = spliced(ReDubStreams.video(1, 20), ReDubStreams.videoWithPrivate(20, clash));
+			List<MTSPacket> out = drain(video, ReDubStreams.audio(1, 60, AUDIO_PCR));
+			List<PmtAt> sections = pmtsAt(out, ReDubStreams.pmtPid(0));
+			assertEquals(2, sections.size());
+			assertEquals(0, sections.get(0).pmt().getVersionNumber());
+			assertEquals(List.of(clash), sections.get(0).audio());
+			PmtAt moved = sections.get(1);
+			assertEquals(1, moved.pmt().getVersionNumber());
+			assertEquals(1, moved.audio().size());
+			int pid = moved.audio().get(0);
+			assertNotEquals(clash, pid);
+			assertTrue(Arrays.stream(moved.pmt().getStreams()).anyMatch(s -> s.getPid() == clash && s.getStreamTypeTag() == 0x06));
+			List<String> moves = warnings().stream().filter(w -> w.contains("moving")).toList();
+			assertEquals(1, moves.size(), moves.toString());
+			assertTrue(moves.get(0).contains("0x1e00"), moves.get(0));
+			// Before the move, the clash PID is the audio; after it, only the video's private data.
+			List<MTSPacket> before = onPid(out.subList(0, moved.at()), clash);
+			List<MTSPacket> after = onPid(out.subList(moved.at(), out.size()), clash);
+			assertTrue(before.stream().anyMatch(MTSPacket::isPayloadUnitStartIndicator));
+			assertEquals(20, after.size());
+			assertTrue(after.stream().noneMatch(MTSPacket::isPayloadUnitStartIndicator));
+			assertTrue(onPid(out.subList(0, moved.at()), pid).isEmpty());
+			assertFalse(ptsOn(out.subList(moved.at(), out.size()), pid).isEmpty());
+			assertCcsRun(onPid(out, pid));
+		} finally {
+			pmtLog.detachAppender(logged);
+		}
+	}
+
+	/**
+	 * Programme 2's PMT starts using the PID of programme 1's audio: programme 1's audio moves, and its
+	 * PMT, which the video input does not send again, is sent anew with the new PID.
+	 */
+	@Test
+	public void videoPidClashInAnotherProgrammeResendsItsPmt() throws Exception {
+		Logger pmtLog = (Logger) LoggerFactory.getLogger(ReDubPmts.class);
+		pmtLog.addAppender(logged);
+		try {
+			int clash = ReDubPmts.FIRST_AUDIO_PID;
+			List<MTSPacket> out = drain(ReDubStreams.videoSecondPmtChange(50, 20, clash),
+					ReDubStreams.audio(1, 60, AUDIO_PCR));
+			List<PmtAt> first = pmtsAt(out, ReDubStreams.pmtPid(0));
+			List<PmtAt> second = pmtsAt(out, ReDubStreams.pmtPid(1));
+			assertEquals(2, first.size());
+			assertEquals(2, second.size());
+			assertEquals(List.of(clash), first.get(0).audio());
+			PmtAt moved = first.get(1);
+			assertEquals(1, moved.pmt().getVersionNumber());
+			int pid = moved.audio().get(0);
+			assertNotEquals(clash, pid);
+			assertNotEquals(second.get(1).audio().get(0), pid);
+			assertTrue(moved.at() > second.get(1).at());
+			assertEquals(1, warnings().stream().filter(w -> w.contains("moving")).count(), warnings().toString());
+			List<MTSPacket> after = onPid(out.subList(second.get(1).at(), out.size()), clash);
+			assertEquals(30, after.size());
+			assertTrue(after.stream().noneMatch(MTSPacket::isPayloadUnitStartIndicator));
+			assertTrue(onPid(out.subList(0, moved.at()), pid).isEmpty());
+			assertFalse(ptsOn(out, pid).isEmpty());
+		} finally {
+			pmtLog.detachAppender(logged);
+		}
+	}
+
+	/**
+	 * The video splices to a copy whose PCR is on 0x101 (its audio PID) instead of 0x100: a new clock.
+	 * The audio waits for it, and carries on in its timebase from the mark with no PES lost.
+	 */
+	@Test
+	public void videoPcrPidChangeKeepsTheAudio() throws Exception {
+		List<MTSPacket> out = drain(spliced(ReDubStreams.video(1, 20), ReDubStreams.videoPcrOnAudio(20)),
+				ReDubStreams.audio(1, 60, AUDIO_PCR));
+		List<Long> pcrs = new ArrayList<>();
+		for (MTSPacket p : out) {
+			Long pcr = p.getPid() == 0x100 || p.getPid() == 0x101 ? TestPackets.readPcr(p) : null;
+			if (pcr != null) {
+				pcrs.add(pcr);
+			}
+		}
+		assertEquals(40, pcrs.size());
+		assertEquals(19 * ReDubStreams.FRAME, pcrs.get(19));
+		assertEquals(0L, pcrs.get(20));
+		assertAudioTimebaseSwitchesAtTheMark(out, ptsOn(drain(ReDubStreams.audio(1, 60, AUDIO_PCR)), 0x101),
+				audioPids(out, 1).get(0), 20 * ReDubStreams.FRAME);
+	}
+
+	/**
+	 * The video splices from two programmes to one, its new PAT either first or after a packet that
+	 * carries the source start (so audio waits for programme 2's clock until the PAT drops it).
+	 */
+	@Test
+	public void videoPatChangeRematches() throws Exception {
+		assertVideoPatChangeRematches(ReDubStreams.video(1, 20));
+		List<MTSPacket> second = drain(ReDubStreams.video(1, 20));
+		MTSPacket other = onPid(second, ReDubStreams.OTHER_PID).get(0);
+		List<MTSPacket> markFirst = new ArrayList<>(List.of(other));
+		second.stream().filter(p -> p != other).forEach(markFirst::add);
+		assertVideoPatChangeRematches(copies(markFirst));
+	}
+
+	private void assertVideoPatChangeRematches(MTSSource next) throws Exception {
+		List<MTSPacket> out = drain(spliced(ReDubStreams.video(2, 20), next), ReDubStreams.audio(1, 60, AUDIO_PCR));
+		List<Integer> audio = audioPids(out, 2);
+		List<Integer> pats = new ArrayList<>();
+		for (int n = 0; n < out.size(); n++) {
+			if (out.get(n).getPid() == 0) {
+				pats.add(n);
+			}
+		}
+		assertEquals(2, pats.size());
+		int at = pats.get(1);
+		List<MTSPacket> before = out.subList(0, at);
+		List<MTSPacket> after = out.subList(at, out.size());
+		assertFalse(ptsOn(before, audio.get(1)).isEmpty());
+		assertFalse(ptsOn(after, audio.get(0)).isEmpty(), "programme 1 gets audio after the new PAT");
+		assertTrue(onPid(after, audio.get(1)).isEmpty(), "programme 2's audio after the new PAT");
+		assertTrue(onPid(after, ReDubStreams.pmtPid(1)).isEmpty());
+		assertTrue(onPid(out, ReDubStreams.audioPid(1)).isEmpty(), "the video's own audio of programme 2");
+		assertCcsRun(onPid(out, audio.get(0)));
+	}
+
+	/**
+	 * The audio splices from one programme to two: video programme 2 now gets audio programme 2, on the
+	 * same PID, its counters unbroken, and carrying on within a second of its picture.
+	 */
+	@Test
+	public void audioPatChangeRematches() throws Exception {
+		MTSSource audio = spliced(ReDubStreams.audio(1, 20, AUDIO_PCR), ReDubStreams.audio(2, 40, AUDIO_PCR));
+		List<MTSPacket> out = drain(ReDubStreams.video(2, 100), audio);
+		List<Integer> pids = audioPids(out, 2);
+		for (int i = 0; i < 2; i++) {
+			List<MTSPacket> copies = onPid(out, pids.get(i));
+			assertCcsRun(copies);
+			List<Integer> streamIds = copies.stream().filter(p -> TestPackets.readPts(p) != null)
+					.map(p -> TestPackets.bytes(p)[4 + 3] & 0xff).toList();
+			// Programme 1 keeps audio programme 1 (stream_id 0xC0); programme 2 switches to audio programme 2 (0xC1).
+			int switched = i == 0 ? streamIds.size() : streamIds.indexOf(0xc1);
+			assertTrue(switched > 0, streamIds.toString());
+			assertTrue(streamIds.subList(0, switched).stream().allMatch(id -> id == 0xc0), streamIds.toString());
+			assertTrue(streamIds.subList(switched, streamIds.size()).stream().allMatch(id -> id == 0xc1),
+					streamIds.toString());
+		}
+		// Audio programme 2's copy plays within a second of programme 2's picture.
+		for (int n = 0; n < out.size(); n++) {
+			MTSPacket p = out.get(n);
+			if (p.getPid() != pids.get(1) || TestPackets.readPts(p) == null) {
+				continue;
+			}
+			Long next = null;
+			for (int m = n + 1; m < out.size() && next == null; m++) {
+				if (out.get(m).getPid() == ReDubStreams.videoPid(1)) {
+					next = TestPackets.readPcr(out.get(m));
+				}
+			}
+			if (next != null) {
+				long pts27 = TestPackets.readPts(p) * 300;
+				assertTrue(Math.abs(pts27 - next) <= 27_000_000L, "audio PTS " + pts27 + " vs next PCR " + next);
+			}
+		}
+		assertEquals(List.of(), warnings());
+	}
 }
