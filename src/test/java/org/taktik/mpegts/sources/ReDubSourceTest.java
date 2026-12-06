@@ -884,6 +884,58 @@ public class ReDubSourceTest {
 		assertEquals(sections.get(0).audio(), sections.get(1).audio());
 	}
 
+	/**
+	 * The audio splices to a copy that is another programme (number 7) with its PMT on another PID
+	 * (0x1010); its source start is on its PAT. The programme at the same PAT position carries on: one
+	 * output audio PID, CCs and PES steps unbroken, and the output PMT never changes. Run with the PCR
+	 * where it was, and moved to 0x1A0.
+	 */
+	@Test
+	public void audioProgrammeRenumberedKeepsItsAudio() throws Exception {
+		assertRenumberedKeepsItsAudio(ReDubStreams.videoPid(0), ReDubStreams.audioPid(0));
+		assertRenumberedKeepsItsAudio(0x1a0, 0x1a1);
+	}
+
+	private void assertRenumberedKeepsItsAudio(int pcrPid, int audioPid) throws Exception {
+		MTSSource audio = spliced(ReDubStreams.audio(1, 20, AUDIO_PCR),
+				ReDubStreams.audioAs(7, 0x1010, 20, AUDIO_PCR, pcrPid, audioPid));
+		List<MTSPacket> out = drain(ReDubStreams.video(1, 100), audio);
+		String which = "PCR 0x" + Integer.toHexString(pcrPid);
+		List<PmtAt> sections = pmtsAt(out, ReDubStreams.pmtPid(0));
+		assertEquals(List.of(0), sections.stream().map(s -> s.pmt().getVersionNumber()).toList(), which);
+		int pid = sections.get(0).audio().get(0);
+		int loopPes = ptsOn(drain(ReDubStreams.audio(1, 20, AUDIO_PCR)), 0x101).size();
+		List<Long> pts = ptsOn(out, pid);
+		assertTrue(pts.size() > loopPes + 1, which + ": PES sent: " + pts.size());
+		assertPesStepsRun(pts);
+		assertCcsRun(onPid(out, pid));
+	}
+
+	/**
+	 * Before ready, the video's PMT lists private data on 0x1E00 (ReDub's first audio PID), then drops
+	 * it. The held packets go out by the tables as of each: the audio avoids 0x1E00, which carries only
+	 * the private data, and no PMT lists a PID twice.
+	 */
+	@Test
+	public void videoPidReleasedBeforeReadyIsNotShared() throws Exception {
+		int clash = ReDubPmts.FIRST_AUDIO_PID;
+		List<MTSPacket> out = drain(ReDubStreams.videoPrivateUntil(50, clash, 2),
+				ReDubStreams.audio(1, 60, AUDIO_PCR, ReDubStreams.LEAD, 10));
+		List<PmtAt> sections = pmtsAt(out, ReDubStreams.pmtPid(0));
+		assertFalse(sections.isEmpty());
+		for (PmtAt s : sections) {
+			List<Integer> listed = Arrays.stream(s.pmt().getStreams()).map(PMTSection.PMTStream::getPid).toList();
+			assertEquals(listed.size(), Set.copyOf(listed).size(), "PIDs listed: " + listed);
+		}
+		List<MTSPacket> on = onPid(out, clash);
+		assertEquals(2, on.size());
+		assertTrue(on.stream().noneMatch(MTSPacket::isPayloadUnitStartIndicator));
+		int pid = sections.get(sections.size() - 1).audio().get(0);
+		assertNotEquals(clash, pid);
+		assertFalse(ptsOn(out, pid).isEmpty());
+		assertCcsRun(onPid(out, pid));
+	}
+
 	@Test
 	public void extraAudioStreamIsAddedAndVersionBumps() throws Exception {
 		MTSSource audio = spliced(ReDubStreams.audio(1, 20, AUDIO_PCR), ReDubStreams.audioTwoStreams(20, AUDIO_PCR),

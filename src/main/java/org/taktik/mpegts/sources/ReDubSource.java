@@ -99,6 +99,8 @@ public class ReDubSource implements MTSSource {
 	private Map<ReDubClock, Long> rebasing;
 	/** Per audio stream (programme << 32 | position): where its audio read so far ends. */
 	private Map<Long, AudioEnd> audioEnds;
+	/** The PIDs the video input used as of the last video packet sent: new audio PIDs avoid them. */
+	private BitSet usedSent;
 	/** The last video PMT sent per PMT PID, rewritten again when the audio side or a PID changes. */
 	private Map<Integer, PMTSection> videoPmtSent;
 	/** The last rewritten PMT section sent per PMT PID. */
@@ -126,6 +128,7 @@ public class ReDubSource implements MTSSource {
 		audioFlagged = new HashSet<>();
 		rebasing = new HashMap<>();
 		audioEnds = new HashMap<>();
+		usedSent = null;
 		videoPmtSent = new HashMap<>();
 		pmtSent = new HashMap<>();
 	}
@@ -220,6 +223,7 @@ public class ReDubSource implements MTSSource {
 		if (video.tablesKnown()) {
 			entry.kind = classify(packet);
 		}
+		entry.used = video.usedPids();
 		if (packet.isSourceStart()) {
 			// Every clock's next PCR is a jump; audio waits for those of the programmes it goes to.
 			videoFlagged.addAll(video.clocks.values());
@@ -315,6 +319,9 @@ public class ReDubSource implements MTSSource {
 	private void sendVideo(Entry entry) {
 		MTSPacket packet = entry.packet;
 		int pid = packet.getPid();
+		// Packets held before ready are sent after later tables were read: new audio avoids the PIDs in use
+		// as of the packet sent, not as of the tables read.
+		usedSent = entry.used;
 		Kind kind = entry.kind != null ? entry.kind : classify(packet);
 		if (kind != Kind.PASS && packet.isSourceStart()) {
 			pendingSourceStart = true;
@@ -375,14 +382,19 @@ public class ReDubSource implements MTSSource {
 		}
 		List<PMTSection.PMTStream> streams = List.of();
 		int partner = audioPartner(index);
-		if (partner >= 0 && audio.programmes.get(partner).pmt != null) {
-			streams = ReDubPmts.audioStreams(audio.programmes.get(partner).pmt);
+		if (partner >= 0 && audio.programmes.get(partner).known() != null) {
+			streams = ReDubPmts.audioStreams(audio.programmes.get(partner).known());
 		}
 		List<Integer> pids = new ArrayList<>();
 		for (int j = 0; j < streams.size(); j++) {
-			pids.add(pmts.audioPid(index, j, video.usedPids()));
+			pids.add(pmts.audioPid(index, j, used()));
 		}
 		return pmts.rewrite(pmtPid, pmt, streams, pids);
+	}
+
+	/** The PIDs new audio must avoid: the video's, as of the last video packet sent. */
+	private BitSet used() {
+		return usedSent != null ? usedSent : video.usedPids();
 	}
 
 	private void emitPmt(int pmtPid, byte[] section) {
@@ -408,7 +420,7 @@ public class ReDubSource implements MTSSource {
 	private Entry readAudio(MTSPacket packet) {
 		Entry entry = new Entry(packet);
 		int pid = packet.getPid();
-		Map<Integer, Integer> pcrPidsBefore = audio.pcrPidsByNumber();
+		Map<Integer, Integer> pcrPidsBefore = audio.pcrPidsByPosition();
 		audio.readPsi(packet, entry);
 		if (entry.tables) {
 			audioPcrPidsMoved(pcrPidsBefore);
@@ -489,18 +501,19 @@ public class ReDubSource implements MTSSource {
 	}
 
 	/**
-	 * An audio PMT moved a programme's PCR to another PID. The programme's audio carries on from where
+	 * An audio PMT moved the PCR of the programme at a PAT position to another PID. The programme's audio carries on from where
 	 * it ended on the old clock: the new clock is anchored by its next PES, as at a jump.
 	 */
 	private void audioPcrPidsMoved(Map<Integer, Integer> before) {
 		for (int p = 0; p < audio.programmes.size(); p++) {
 			Programme programme = audio.programmes.get(p);
-			Integer oldPid = before.get(programme.number);
-			if (programme.pmt == null || oldPid == null || oldPid == programme.pmt.getPcrPid()) {
+			Integer oldPid = before.get(p);
+			PMTSection pmt = programme.known();
+			if (pmt == null || oldPid == null || oldPid == pmt.getPcrPid()) {
 				continue;
 			}
 			ReDubClock old = audio.clocks.get(oldPid);
-			ReDubClock now = audio.clock(programme.pmt.getPcrPid());
+			ReDubClock now = audio.clock(pmt.getPcrPid());
 			if (old == null || now.anchored() || rebasing.containsKey(now)) {
 				continue;
 			}
@@ -617,7 +630,7 @@ public class ReDubSource implements MTSSource {
 			}
 			// shift = videoClock.toSource(audioClock.toElapsed(x)) - x, the same for every x.
 			long shift27 = videoClock.toSource(audioClock.toElapsed(0));
-			int pid = pmts.audioPid(receiver, entry.stream, video.usedPids());
+			int pid = pmts.audioPid(receiver, entry.stream, used());
 			int cc = counters.getOrDefault(pid, 0);
 			out.add(ReDubPackets.audioCopy(packet, pid, cc, Math.floorDiv(shift27, 300)));
 			counters.put(pid, (cc + 1) & 0x0f);
@@ -811,6 +824,8 @@ public class ReDubSource implements MTSSource {
 		boolean tables;
 		/** Video: what becomes of it, by the tables as of this packet; null if they weren't known yet. */
 		Kind kind;
+		/** Video: the PIDs the video input used as of this packet. Never changed. */
+		BitSet used;
 
 		Entry(MTSPacket packet) {
 			this.packet = packet;
@@ -864,11 +879,23 @@ public class ReDubSource implements MTSSource {
 	private static final class Programme {
 		final int number;
 		final int pmtPid;
+		/** Its PMT; null until read. */
 		PMTSection pmt;
+		/**
+		 * The PMT of the programme at the same PAT position before this one replaced it (another number or
+		 * PMT PID): it stands in until this programme's own PMT is read.
+		 */
+		final PMTSection previous;
 
-		Programme(int number, int pmtPid) {
+		Programme(int number, int pmtPid, PMTSection previous) {
 			this.number = number;
 			this.pmtPid = pmtPid;
+			this.previous = previous;
+		}
+
+		/** Its PMT, or else the one it stands in for; null if neither is known. */
+		PMTSection known() {
+			return pmt != null ? pmt : previous;
 		}
 	}
 
@@ -923,7 +950,7 @@ public class ReDubSource implements MTSSource {
 
 		/** The clock of programme {@code index}'s PCR PID, or null. */
 		ReDubClock programmeClock(int index) {
-			PMTSection pmt = programmes.get(index).pmt;
+			PMTSection pmt = programmes.get(index).known();
 			return pmt == null ? null : clocks.get(pmt.getPcrPid());
 		}
 
@@ -941,13 +968,14 @@ public class ReDubSource implements MTSSource {
 			return set;
 		}
 
-		/** Each programme's PCR PID, by programme number. */
-		Map<Integer, Integer> pcrPidsByNumber() {
+		/** Each programme's PCR PID, by PAT position. */
+		Map<Integer, Integer> pcrPidsByPosition() {
 			Map<Integer, Integer> map = new HashMap<>();
 			if (programmes != null) {
-				for (Programme programme : programmes) {
-					if (programme.pmt != null) {
-						map.put(programme.number, programme.pmt.getPcrPid());
+				for (int i = 0; i < programmes.size(); i++) {
+					PMTSection pmt = programmes.get(i).known();
+					if (pmt != null) {
+						map.put(i, pmt.getPcrPid());
 					}
 				}
 			}
@@ -1044,7 +1072,9 @@ public class ReDubSource implements MTSSource {
 
 		/**
 		 * Follows the PAT: its programmes, in order, are matched by position. A programme kept (same number
-		 * and PMT PID) keeps its PMT. False if nothing changed.
+		 * and PMT PID) keeps its PMT; a new one goes by the PMT of the one at its position until its own is
+		 * read. False if nothing changed. ({@code Programme} has no {@code equals}: kept ones compare by
+		 * identity.)
 		 */
 		private boolean acceptPat(PATSection pat) {
 			List<Programme> next = new ArrayList<>();
@@ -1060,7 +1090,10 @@ public class ReDubSource implements MTSSource {
 						}
 					}
 				}
-				next.add(kept != null ? kept : new Programme(program.getProgramNumber(), program.getPmtPid()));
+				// A programme is identified by its position: a new one stands on the PMT of the one it replaces.
+				PMTSection previous = programmes != null && next.size() < programmes.size()
+						? programmes.get(next.size()).known() : null;
+				next.add(kept != null ? kept : new Programme(program.getProgramNumber(), program.getPmtPid(), previous));
 			}
 			if (next.equals(programmes)) {
 				return false;
@@ -1086,19 +1119,20 @@ public class ReDubSource implements MTSSource {
 			for (int i = 0; i < programmes.size(); i++) {
 				Programme programme = programmes.get(i);
 				used.set(programme.pmtPid);
-				if (programme.pmt == null) {
+				PMTSection pmt = programme.known();
+				if (pmt == null) {
 					continue;
 				}
 				int position = 0;
-				for (PMTSection.PMTStream stream : programme.pmt.getStreams()) {
+				for (PMTSection.PMTStream stream : pmt.getStreams()) {
 					used.set(stream.getPid());
 					if (StreamTypes.isAudio(stream.getStreamTypeTag())) {
 						audioSet.set(stream.getPid());
 						map.put(stream.getPid(), new int[] {i, position++});
 					}
 				}
-				used.set(programme.pmt.getPcrPid());
-				pcrSet.set(programme.pmt.getPcrPid());
+				used.set(pmt.getPcrPid());
+				pcrSet.set(pmt.getPcrPid());
 			}
 			streams = map;
 			audioPids = audioSet;

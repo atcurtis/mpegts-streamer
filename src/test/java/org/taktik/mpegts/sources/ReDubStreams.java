@@ -154,16 +154,28 @@ final class ReDubStreams {
 	}
 
 	/**
+	 * As {@link #audioOn}, but the programme is number {@code number} with its PMT on {@code pmtPid}.
+	 */
+	static ResettableMTSSource audioAs(int number, int pmtPid, int frames, long firstPcr27, int pcrPid, int audioPid) {
+		return audioStreams(number, pmtPid, frames, firstPcr27, pcrPid, new int[] {audioPid}, new int[] {ADTS_FRAMES});
+	}
+
+	/**
 	 * One programme: PCR and video on {@code pcrPid}, and an AAC stream on each of {@code pids}, of
 	 * {@code pesFrames} ADTS frames per PES. Every stream starts at the first PCR, with the same PTS.
 	 */
 	private static ResettableMTSSource audioStreams(int frames, long firstPcr27, int pcrPid, int[] pids, int[] pesFrames) {
+		return audioStreams(1, pmtPid(0), frames, firstPcr27, pcrPid, pids, pesFrames);
+	}
+
+	private static ResettableMTSSource audioStreams(int number, int pmtPid, int frames, long firstPcr27, int pcrPid,
+			int[] pids, int[] pesFrames) {
 		int[][] streams = new int[pids.length + 1][];
 		streams[0] = new int[] {0x1b, pcrPid};
 		for (int s = 0; s < pids.length; s++) {
 			streams[s + 1] = new int[] {0x0f, pids[s]};
 		}
-		return new Generated(psi(pcrPid, streams), pids.length, frames, (g, f) -> {
+		return new Generated(psi(number, pmtPid, pcrPid, streams), pids.length, frames, (g, f) -> {
 			List<MTSPacket> out = new ArrayList<>();
 			long pcr = firstPcr27 + f * FRAME;
 			out.add(g.cc(TestPackets.pcrWithPes(pcrPid, pcr, pcr / 300 + LEAD, null)));
@@ -273,10 +285,42 @@ final class ReDubStreams {
 		});
 	}
 
+	/**
+	 * One programme, as {@link #video(int, int)}, whose PMT at first also lists private data (type 0x06)
+	 * on {@code privatePid}, carrying an opaque packet every frame; before frame {@code endAt} the PMT
+	 * changes (version 1) to drop it, and it carries nothing more.
+	 */
+	static ResettableMTSSource videoPrivateUntil(int frames, int privatePid, int endAt) {
+		List<MTSPacket> psi = psi(videoPid(0), new int[] {0x1b, videoPid(0)}, new int[] {0x0f, audioPid(0)},
+				new int[] {0x06, privatePid});
+		byte[] changed = pmtSection(1, videoPid(0), new int[] {0x1b, videoPid(0)}, new int[] {0x0f, audioPid(0)});
+		changed[5] = (byte) (0xc1 | (1 << 1));
+		List<MTSPacket> newPmt = TestPackets.psiPackets(pmtPid(0), changed);
+		return new Generated(psi, 1, frames, (g, f) -> {
+			List<MTSPacket> out = new ArrayList<>();
+			if (f == endAt) {
+				newPmt.forEach(p -> out.add(g.cc(p)));
+			}
+			long pcr = f * FRAME;
+			long pts = pcr / 300 + LEAD;
+			out.add(g.cc(TestPackets.pcrWithPes(videoPid(0), pcr, pts, null)));
+			out.add(g.cc(TestPackets.pes(audioPid(0), pts, null)));
+			if (f < endAt) {
+				out.add(g.cc(TestPackets.payload(privatePid)));
+			}
+			return out;
+		});
+	}
+
 	/** The PAT and PMT of one programme (number 1, PMT on {@link #pmtPid}(0)), CCs from 0. */
 	private static List<MTSPacket> psi(int pcrPid, int[]... streams) {
-		List<MTSPacket> psi = new ArrayList<>(TestPackets.psiPackets(0, TestPackets.patSection(1, pmtPid(0))));
-		psi.addAll(TestPackets.psiPackets(pmtPid(0), pmtSection(1, pcrPid, streams)));
+		return psi(1, pmtPid(0), pcrPid, streams);
+	}
+
+	/** The PAT and PMT of one programme, number {@code number} with its PMT on {@code pmtPid}, CCs from 0. */
+	private static List<MTSPacket> psi(int number, int pmtPid, int pcrPid, int[]... streams) {
+		List<MTSPacket> psi = new ArrayList<>(TestPackets.psiPackets(0, TestPackets.patSection(number, pmtPid)));
+		psi.addAll(TestPackets.psiPackets(pmtPid, pmtSection(number, pcrPid, streams)));
 		return psi;
 	}
 
