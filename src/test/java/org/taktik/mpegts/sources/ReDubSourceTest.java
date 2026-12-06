@@ -713,6 +713,44 @@ public class ReDubSourceTest {
 	}
 
 	/**
+	 * The audio input runs twice with no source start, so its jump shows only in its PCR: going back,
+	 * leaping forward more than 1 s, or carrying a discontinuity_indicator while running on. Each is
+	 * absorbed: the output PTS keep rising by one PES duration across it.
+	 */
+	@Test
+	public void audioPcrJumpIsAbsorbed() throws Exception {
+		assertAudioRunsOn("PCR back", ReDubStreams.audio(1, 20, AUDIO_PCR), false);
+		assertAudioRunsOn("PCR leaps 2 s", ReDubStreams.audio(1, 20, AUDIO_PCR + 70 * ReDubStreams.FRAME), false);
+		assertAudioRunsOn("discontinuity_indicator", ReDubStreams.audio(1, 20, AUDIO_PCR + 20 * ReDubStreams.FRAME), true);
+	}
+
+	/** The audio is audio(1, 20) followed by {@code second}; a discontinuity_indicator on the second's first PCR if asked. */
+	private void assertAudioRunsOn(String jump, MTSSource second, boolean flagged) throws Exception {
+		List<MTSPacket> first = drain(ReDubStreams.audio(1, 20, AUDIO_PCR));
+		List<MTSPacket> packets = new ArrayList<>(first);
+		boolean marked = !flagged;
+		for (MTSPacket p : drain(second)) {
+			if (!marked && TestPackets.readPcr(p) != null) {
+				byte[] b = TestPackets.bytes(p);
+				b[5] |= (byte) 0x80; // discontinuity_indicator
+				p = new MTSPacket(ByteBuffer.wrap(b));
+				marked = true;
+			}
+			packets.add(p);
+		}
+		List<MTSPacket> out = drain(ReDubStreams.video(1, 100), copies(packets));
+		assertEquals(List.of(), marked(out), jump);
+		int loopPes = ptsOn(first, 0x101).size();
+		List<Long> pts = ptsOn(out, audioPids(out, 1).get(0));
+		assertTrue(pts.size() > loopPes + 1, jump + ": PES sent: " + pts.size());
+		double pes = ReDubStreams.audioTime(1) / 300.0;
+		for (int k = 1; k < pts.size(); k++) {
+			long step = pts.get(k) - pts.get(k - 1);
+			assertTrue(Math.abs(step - pes) <= 1, jump + ": PES " + k + " step " + step + " vs " + pes);
+		}
+	}
+
+	/**
 	 * One audio programme with two streams, of 8- and 5-frame PES. At the loop both re-start at the
 	 * later of the two streams' ends.
 	 */
