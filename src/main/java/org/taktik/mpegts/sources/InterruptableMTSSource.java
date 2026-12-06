@@ -1,12 +1,7 @@
 package org.taktik.mpegts.sources;
 
-import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Deque;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -14,9 +9,6 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.taktik.mpegts.MTSPacket;
-import org.taktik.mpegts.PATSection;
-import org.taktik.mpegts.PMTSection;
-import org.taktik.mpegts.SectionAssembler;
 
 /**
  * Plays a source that other sources can interrupt: for example a channel's schedule, broken into by
@@ -83,14 +75,6 @@ public class InterruptableMTSSource extends AbstractMTSSource {
 		return cancelled;
 	}
 
-	private static boolean isKeyFrame(MTSPacket packet) {
-		if (!packet.isPayloadUnitStartIndicator() || !packet.isAdaptationFieldExist()) {
-			return false;
-		}
-		MTSPacket.AdaptationField adapt = packet.getAdaptationField();
-		return adapt != null && adapt.isRandomAccessIndicator() && adapt.isPcrFlag();
-	}
-
 	@Override
 	protected MTSPacket nextPacketInternal() throws Exception {
 		if (!pending.isEmpty()) {
@@ -101,7 +85,7 @@ public class InterruptableMTSSource extends AbstractMTSSource {
 		}
 		if (intermission != null) {
 			MTSPacket packet = intermission.nextPacket();
-			if (packet != null && !(wantCancel && isKeyFrame(packet))) {
+			if (packet != null && !(wantCancel && KeyFrames.isKeyFrame(packet))) {
 				return packet;
 			}
 			if (wantCancel) {
@@ -122,7 +106,7 @@ public class InterruptableMTSSource extends AbstractMTSSource {
 			sourceEnded = true;
 			return startInterrupt();
 		}
-		if (isKeyFrame(packet)) {
+		if (KeyFrames.isKeyFrame(packet)) {
 			if (wantCancel) {
 				wantCancel = false;
 				cancelled = true;
@@ -196,49 +180,6 @@ public class InterruptableMTSSource extends AbstractMTSSource {
 			while ((queued = queue.poll()) != null) {
 				closeQuietly(queued);
 			}
-		}
-	}
-
-	/** The packets carrying the source's latest PAT, and the latest PMT of each programme it lists. */
-	private static final class ProgramTables {
-		private final SectionAssembler sections = new SectionAssembler();
-		private PATSection pat;
-		private List<byte[]> patPackets = List.of();
-		private final Map<Integer, List<byte[]>> pmtPackets = new LinkedHashMap<>();
-
-		void accept(MTSPacket packet) {
-			int pid = packet.getPid();
-			if (pid != 0 && (pat == null || !pat.containsProgram(pid))) {
-				return;
-			}
-			for (SectionAssembler.Section section : sections.accept(packet)) {
-				int tableId = section.data().get(0) & 0xff;
-				try {
-					if (pid == 0 && tableId == 0x00) {
-						PATSection parsed = PATSection.parsePAT(section.data().duplicate());
-						pat = parsed;
-						patPackets = section.packets();
-						pmtPackets.keySet().removeIf(pmtPid -> !parsed.containsProgram(pmtPid));
-						sections.retain(p -> p == 0 || parsed.containsProgram(p));
-					} else if (pid != 0 && tableId == PMTSection.TABLE_ID) {
-						pmtPackets.put(pid, section.packets());
-					}
-				} catch (RuntimeException e) {
-					log.debug("Unreadable table on PID {}", pid, e);
-				}
-			}
-		}
-
-		/** New packets, so that nothing already sent is sent, and changed, twice. */
-		List<MTSPacket> copies() {
-			List<MTSPacket> out = new ArrayList<>();
-			if (pat == null) {
-				return out;
-			}
-			patPackets.forEach(bytes -> out.add(new MTSPacket(ByteBuffer.wrap(bytes.clone()))));
-			pmtPackets.values().forEach(packets ->
-					packets.forEach(bytes -> out.add(new MTSPacket(ByteBuffer.wrap(bytes.clone())))));
-			return out;
 		}
 	}
 
