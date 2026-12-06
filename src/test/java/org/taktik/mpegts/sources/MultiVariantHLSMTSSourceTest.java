@@ -83,6 +83,17 @@ public class MultiVariantHLSMTSSourceTest {
 	}
 
 	@Test
+	public void firstProgramNumberIsPassedToTheMux() throws Exception {
+		MultiVariantHLSMTSSource source = MultiVariantHLSMTSSource.builder().uri(master).firstProgramNumber(101).build();
+		List<MTSPacket> output = HLSMTSSourceTest.drain(source);
+		source.close();
+		List<SectionAssembler.Section> pats = ProgramMuxMTSSourceTest.sections(output, java.util.Set.of(0)).get(0);
+		PATSection pat = PATSection.parsePAT(pats.get(0).data().duplicate());
+		assertEquals(List.of(101, 102),
+				java.util.Arrays.stream(pat.getPrograms()).map(p -> p.getProgramNumber()).toList());
+	}
+
+	@Test
 	public void mediaPlaylistIsRefused() {
 		assertThrows(IOException.class,
 				() -> MultiVariantHLSMTSSource.builder().uri(dir.resolve("out_0.m3u8").toUri()).build());
