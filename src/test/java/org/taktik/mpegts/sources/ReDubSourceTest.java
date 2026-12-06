@@ -486,4 +486,252 @@ public class ReDubSourceTest {
 		assertFalse(onPid(out, ReDubPmts.FIRST_AUDIO_PID).isEmpty());
 		assertFalse(onPid(out, 0x100).isEmpty());
 	}
+
+	// ---- Jumps ------------------------------------------------------------------------------------
+
+	/** {@code source} looped: played {@code times} times in all, each start marked as a source start. */
+	private static MTSSource looped(ResettableMTSSource source, int times) {
+		return ProgMTSSource.builder().addSource(source).loops(times).build();
+	}
+
+	/** A source of {@code packets} in order, each a fresh copy; reset starts them again. */
+	private static ResettableMTSSource copies(List<MTSPacket> packets) {
+		return new ResettableMTSSource() {
+			int i;
+
+			@Override
+			public MTSPacket nextPacket() {
+				return i < packets.size() ? new MTSPacket(ByteBuffer.wrap(TestPackets.bytes(packets.get(i++)))) : null;
+			}
+
+			@Override
+			public void reset() {
+				i = 0;
+			}
+
+			@Override
+			public void close() {
+			}
+		};
+	}
+
+	private static List<Integer> marked(List<MTSPacket> packets) {
+		List<Integer> marked = new ArrayList<>();
+		for (int n = 0; n < packets.size(); n++) {
+			if (packets.get(n).isSourceStart()) {
+				marked.add(n);
+			}
+		}
+		return marked;
+	}
+
+	/** The PES starts on {@code pid}: their positions in {@code packets}. */
+	private static List<Integer> pesStarts(List<MTSPacket> packets, int pid) {
+		List<Integer> starts = new ArrayList<>();
+		for (int n = 0; n < packets.size(); n++) {
+			if (packets.get(n).getPid() == pid && TestPackets.readPts(packets.get(n)) != null) {
+				starts.add(n);
+			}
+		}
+		return starts;
+	}
+
+	/**
+	 * The new offset of the video clock on {@code pid} at its jump (PCR going backwards): the last PCR
+	 * before it plus the last interval, less the first PCR after it.
+	 */
+	private static long videoJumpOffset(List<MTSPacket> out, int pid) {
+		List<Long> pcrs = onPid(out, pid).stream().map(TestPackets::readPcr).filter(java.util.Objects::nonNull).toList();
+		for (int n = 2; n < pcrs.size(); n++) {
+			if (pcrs.get(n) < pcrs.get(n - 1)) {
+				return pcrs.get(n - 1) + (pcrs.get(n - 1) - pcrs.get(n - 2)) - pcrs.get(n);
+			}
+		}
+		throw new AssertionError("no jump on PID " + pid);
+	}
+
+	/**
+	 * Every audio PES copy before the loop's source start (the last marked packet) is in the video's
+	 * old timebase, and every one after it in the new: the input's PTS shifted as the first PES was,
+	 * less the video's re-basing offset after the mark. So no audio is lost, and none in the new
+	 * timebase precedes the mark.
+	 */
+	private static void assertAudioTimebaseSwitchesAtTheMark(List<MTSPacket> out, List<Long> input, int audioPid,
+			long videoOffset27) {
+		List<Integer> marks = marked(out);
+		assertAudioTimebaseSwitchesAt(out, marks.get(marks.size() - 1), input, audioPid, videoOffset27);
+	}
+
+	/** As {@link #assertAudioTimebaseSwitchesAtTheMark}, switching at output packet {@code mark}. */
+	private static void assertAudioTimebaseSwitchesAt(List<MTSPacket> out, int mark, List<Long> input, int audioPid,
+			long videoOffset27) {
+		List<Integer> starts = pesStarts(out, audioPid);
+		assertTrue(starts.stream().anyMatch(n -> n < mark) && starts.stream().anyMatch(n -> n > mark),
+				"audio on both sides of the mark");
+		long shift = TestPackets.readPts(out.get(starts.get(0))) - input.get(0);
+		for (int k = 0; k < starts.size(); k++) {
+			int n = starts.get(k);
+			long expected = input.get(k) + shift - (n > mark ? videoOffset27 / 300 : 0);
+			assertEquals(expected, TestPackets.readPts(out.get(n)), "PES " + k + " at " + n + ", mark at " + mark);
+		}
+	}
+
+	@Test
+	public void videoSourceStartPassesThrough() throws Exception {
+		List<MTSPacket> videoIn = drain(looped(ReDubStreams.video(1, 20), 2));
+		List<MTSPacket> out = drain(looped(ReDubStreams.video(1, 20), 2), ReDubStreams.audio(1, 60, AUDIO_PCR));
+		List<Integer> marks = marked(out);
+		// The video input's own first packet is marked too (ProgMTSSource marks every start): it passes through.
+		assertEquals(0, marks.get(0));
+		assertEquals(2, marks.size(), marks.toString());
+		MTSPacket loop = out.get(marks.get(1));
+		assertTrue(videoIn.stream().anyMatch(p -> Arrays.equals(TestPackets.bytes(p), TestPackets.bytes(loop))),
+				"the loop's mark is on a video-input packet");
+		assertEquals(0, loop.getPid());
+	}
+
+	@Test
+	public void audioCarriesOnAcrossAVideoJump() throws Exception {
+		List<MTSPacket> out = drain(looped(ReDubStreams.video(1, 20), 2), ReDubStreams.audio(1, 60, AUDIO_PCR));
+		int audioPid = audioPids(out, 1).get(0);
+		List<Integer> marks = marked(out);
+		int mark = marks.get(marks.size() - 1);
+		// After the source start, audio is in the video's new timebase: within 1 s of the next PCR.
+		int checked = 0;
+		for (int n : pesStarts(out, audioPid)) {
+			if (n < mark) {
+				continue;
+			}
+			Long next = null;
+			for (int m = n + 1; m < out.size() && next == null; m++) {
+				if (out.get(m).getPid() == 0x100) {
+					next = TestPackets.readPcr(out.get(m));
+				}
+			}
+			if (next != null) {
+				long pts27 = TestPackets.readPts(out.get(n)) * 300;
+				assertTrue(Math.abs(pts27 - next) <= 27_000_000L, "audio PTS " + pts27 + " vs next PCR " + next);
+				checked++;
+			}
+		}
+		assertTrue(checked > 0);
+		// The elapsed-time gap across the jump is one audio PES.
+		long offset = videoJumpOffset(out, 0x100);
+		assertEquals(20 * ReDubStreams.FRAME, offset);
+		long before = -1;
+		long after = -1;
+		for (int n : pesStarts(out, audioPid)) {
+			if (n < mark) {
+				before = TestPackets.readPts(out.get(n));
+			} else if (after < 0) {
+				after = TestPackets.readPts(out.get(n)) + offset / 300;
+			}
+		}
+		double pes = ReDubStreams.audioTime(1) / 300.0;
+		assertTrue(Math.abs((after - before) - pes) <= 1, "gap " + (after - before) + " vs " + pes);
+		assertAudioTimebaseSwitchesAtTheMark(out, ptsOn(drain(ReDubStreams.audio(1, 60, AUDIO_PCR)), 0x101),
+				audioPid, offset);
+	}
+
+	/**
+	 * The loop starts with a packet on the video's own audio PID, which is dropped, so its mark moves to
+	 * the next video packet out: the PCR that jumps. No audio stamped in the new timebase may go out
+	 * before that packet (the Streamer's Retimer re-anchors there).
+	 *
+	 * <p>The audio's PTS lead its PCR by half a frame more than the video's, so its due times fall
+	 * half-way between the video's PCRs: audio PES 4, due at 19.5 frames, comes between the dropped
+	 * marked packet (due at 19) and the PCR that jumps (due at 20).
+	 */
+	@Test
+	public void newTimebaseAudioNeverPrecedesAMovedSourceStart() throws Exception {
+		long audioLead = ReDubStreams.LEAD + ReDubStreams.FRAME / 300 / 2;
+		List<MTSPacket> plain = drain(ReDubStreams.video(1, 20));
+		MTSPacket firstVideo = onPid(plain, 0x100).get(0);
+		MTSPacket firstAudio = onPid(plain, 0x101).get(0);
+		List<MTSPacket> packets = new ArrayList<>(List.of(firstAudio, firstVideo));
+		plain.stream().filter(p -> p != firstVideo && p != firstAudio).forEach(packets::add);
+		List<MTSPacket> out = drain(looped(copies(packets), 2), ReDubStreams.audio(1, 60, AUDIO_PCR, audioLead, 0));
+		List<Integer> marks = marked(out);
+		assertEquals(2, marks.size(), marks.toString());
+		MTSPacket loop = out.get(marks.get(1));
+		assertEquals(0x100, loop.getPid());
+		assertEquals(0L, TestPackets.readPcr(loop));
+		long offset = videoJumpOffset(out, 0x100);
+		assertEquals(20 * ReDubStreams.FRAME, offset);
+		assertAudioTimebaseSwitchesAtTheMark(out,
+				ptsOn(drain(ReDubStreams.audio(1, 60, AUDIO_PCR, audioLead, 0)), 0x101),
+				audioPids(out, 1).get(0), offset);
+	}
+
+	/**
+	 * As {@link #newTimebaseAudioNeverPrecedesAMovedSourceStart}, but the video simply runs twice with
+	 * no source start: the jump is only its PCR going back. No audio in the new timebase may go out
+	 * before that PCR (the Retimer re-anchors there).
+	 *
+	 * <p>Here the audio's PTS lead their PCR by half a frame less than the video's, so audio PES 4,
+	 * due at 19.5 frames, comes between the video's last PCR before the jump (due at 19) and the PCR
+	 * that jumps (due at 20).
+	 */
+	@Test
+	public void newTimebaseAudioNeverPrecedesAJumpingPcr() throws Exception {
+		long audioLead = ReDubStreams.LEAD - ReDubStreams.FRAME / 300 / 2;
+		List<MTSPacket> once = drain(ReDubStreams.video(1, 20));
+		List<MTSPacket> twice = new ArrayList<>(once);
+		twice.addAll(once);
+		List<MTSPacket> out = drain(copies(twice), ReDubStreams.audio(1, 60, AUDIO_PCR, audioLead, 0));
+		assertEquals(List.of(), marked(out));
+		int jump = -1;
+		long last = -1;
+		for (int n = 0; n < out.size() && jump < 0; n++) {
+			Long pcr = out.get(n).getPid() == 0x100 ? TestPackets.readPcr(out.get(n)) : null;
+			if (pcr != null) {
+				if (pcr < last) {
+					jump = n;
+				}
+				last = pcr;
+			}
+		}
+		assertTrue(jump > 0);
+		long offset = videoJumpOffset(out, 0x100);
+		assertEquals(20 * ReDubStreams.FRAME, offset);
+		assertAudioTimebaseSwitchesAt(out, jump, ptsOn(drain(ReDubStreams.audio(1, 60, AUDIO_PCR, audioLead, 0)), 0x101),
+				audioPids(out, 1).get(0), offset);
+	}
+
+	@Test
+	public void audioJumpIsAbsorbed() throws Exception {
+		List<MTSPacket> out = drain(ReDubStreams.video(1, 100), looped(ReDubStreams.audio(1, 20, AUDIO_PCR), 2));
+		assertEquals(List.of(), marked(out));
+		int loopPes = ptsOn(drain(ReDubStreams.audio(1, 20, AUDIO_PCR)), 0x101).size();
+		List<Long> pts = ptsOn(out, audioPids(out, 1).get(0));
+		assertTrue(pts.size() > loopPes + 1, "PES sent: " + pts.size());
+		double pes = ReDubStreams.audioTime(1) / 300.0;
+		for (int k = 1; k < pts.size(); k++) {
+			long step = pts.get(k) - pts.get(k - 1);
+			assertTrue(Math.abs(step - pes) <= 1, "PES " + k + " step " + step + " vs " + pes);
+		}
+	}
+
+	/**
+	 * One audio programme with two streams, of 8- and 5-frame PES. At the loop both re-start at the
+	 * later of the two streams' ends.
+	 */
+	@Test
+	public void rebaseFollowsTheLaterEndingStream() throws Exception {
+		List<MTSPacket> once = drain(ReDubStreams.audioTwoStreams(20, AUDIO_PCR));
+		int countA = ptsOn(once, ReDubStreams.audioPid(0)).size();
+		int countB = ptsOn(once, ReDubStreams.SECOND_AUDIO_PID).size();
+		List<MTSPacket> out = drain(ReDubStreams.video(1, 100), looped(ReDubStreams.audioTwoStreams(20, AUDIO_PCR), 2));
+		List<Integer> audio = audioPids(out, 1);
+		assertEquals(2, audio.size());
+		List<Long> a = ptsOn(out, audio.get(0));
+		List<Long> b = ptsOn(out, audio.get(1));
+		assertTrue(a.size() > countA && b.size() > countB);
+		double endA = a.get(countA - 1) + TestPackets.aacTicks(ReDubStreams.ADTS_FRAMES) / 300.0;
+		double endB = b.get(countB - 1) + TestPackets.aacTicks(ReDubStreams.SECOND_ADTS_FRAMES) / 300.0;
+		assertTrue(Math.abs(endA - endB) > 2, "the streams end apart: " + endA + ", " + endB);
+		double end = Math.max(endA, endB);
+		assertTrue(Math.abs(a.get(countA) - end) <= 1, "first after the loop " + a.get(countA) + " vs " + end);
+		assertTrue(Math.abs(b.get(countB) - end) <= 1, "first after the loop " + b.get(countB) + " vs " + end);
+	}
 }

@@ -76,7 +76,7 @@ final class ReDubStreams {
 	 * {@code dtsLead90k} before its PTS (none if 0).
 	 */
 	static ResettableMTSSource video(int programmes, int frames, int[] firstFrame, long dtsLead90k) {
-		return new Generated(programmes, frames, (g, f) -> {
+		return new Generated(psi(programmes), programmes, frames, (g, f) -> {
 			List<MTSPacket> out = new ArrayList<>();
 			if (f % 25 == 0) {
 				out.add(g.cc(TestPackets.payload(OTHER_PID)));
@@ -110,7 +110,7 @@ final class ReDubStreams {
 	 */
 	static ResettableMTSSource audio(int programmes, int frames, long firstPcr27, long lead90k, int startFrame) {
 		long start = startFrame * FRAME;
-		return new Generated(programmes, frames, (g, f) -> {
+		return new Generated(psi(programmes), programmes, frames, (g, f) -> {
 			List<MTSPacket> out = new ArrayList<>();
 			long pcr = firstPcr27 + f * FRAME;
 			for (int i = 0; i < programmes; i++) {
@@ -126,6 +126,62 @@ final class ReDubStreams {
 			}
 			return out;
 		});
+	}
+
+	/** The second audio stream of {@link #audioTwoStreams}. */
+	static final int SECOND_AUDIO_PID = 0x105;
+	/** ADTS frames per PES of {@link #audioTwoStreams}' second stream. */
+	static final int SECOND_ADTS_FRAMES = 5;
+
+	/**
+	 * One programme, as {@link #audio(int, int, long)}, but with two AAC streams: {@link #audioPid}(0)
+	 * with {@link #ADTS_FRAMES}-frame PES, and {@link #SECOND_AUDIO_PID} with
+	 * {@link #SECOND_ADTS_FRAMES}-frame PES. Both start at the first PCR, with the same PTS.
+	 */
+	static ResettableMTSSource audioTwoStreams(int frames, long firstPcr27) {
+		List<MTSPacket> psi = new ArrayList<>(TestPackets.psiPackets(0, TestPackets.patSection(1, pmtPid(0))));
+		psi.addAll(TestPackets.psiPackets(pmtPid(0), pmtSection(1, videoPid(0),
+				new int[] {0x1b, videoPid(0)}, new int[] {0x0f, audioPid(0)}, new int[] {0x0f, SECOND_AUDIO_PID})));
+		int[] pids = {audioPid(0), SECOND_AUDIO_PID};
+		int[] pesFrames = {ADTS_FRAMES, SECOND_ADTS_FRAMES};
+		return new Generated(psi, 2, frames, (g, f) -> {
+			List<MTSPacket> out = new ArrayList<>();
+			long pcr = firstPcr27 + f * FRAME;
+			out.add(g.cc(TestPackets.pcrWithPes(videoPid(0), pcr, pcr / 300 + LEAD, null)));
+			for (int s = 0; s < 2; s++) {
+				for (int k = g.nextAudio[s]; TestPackets.aacTicks(pesFrames[s] * k) <= f * FRAME; k = ++g.nextAudio[s]) {
+					long pts = (firstPcr27 + TestPackets.aacTicks(pesFrames[s] * k)) / 300 + LEAD;
+					for (MTSPacket p : TestPackets.adtsPes(pids[s], pts, pesFrames[s], ADTS_FRAME_BYTES)) {
+						out.add(g.cc(p));
+					}
+				}
+			}
+			return out;
+		});
+	}
+
+	/** A PMT section (no CRC) of programme {@code number}: PCR on {@code pcrPid}, streams of (type, PID). */
+	private static byte[] pmtSection(int number, int pcrPid, int[]... streams) {
+		int sectionLength = 9 + 5 * streams.length + 4;
+		byte[] s = new byte[3 + sectionLength - 4];
+		s[0] = 0x02;
+		s[1] = (byte) (0xb0 | (sectionLength >> 8));
+		s[2] = (byte) sectionLength;
+		s[3] = (byte) (number >> 8);
+		s[4] = (byte) number;
+		s[5] = (byte) 0xc1;
+		s[8] = (byte) (0xe0 | (pcrPid >> 8));
+		s[9] = (byte) pcrPid;
+		s[10] = (byte) 0xf0;
+		int o = 12;
+		for (int[] stream : streams) {
+			s[o] = (byte) stream[0];
+			s[o + 1] = (byte) (0xe0 | (stream[1] >> 8));
+			s[o + 2] = (byte) stream[1];
+			s[o + 3] = (byte) 0xf0;
+			o += 5;
+		}
+		return s;
 	}
 
 	/** The packets in order; reset starts them again. */
@@ -161,6 +217,8 @@ final class ReDubStreams {
 	}
 
 	private static final class Generated implements ResettableMTSSource {
+		private final List<MTSPacket> psi;
+		/** How many audio counters {@link #nextAudio} keeps. */
 		private final int programmes;
 		private final int frames;
 		private final Frame frame;
@@ -169,7 +227,8 @@ final class ReDubStreams {
 		int[] nextAudio;
 		private int next;
 
-		Generated(int programmes, int frames, Frame frame) {
+		Generated(List<MTSPacket> psi, int programmes, int frames, Frame frame) {
+			this.psi = psi;
 			this.programmes = programmes;
 			this.frames = frames;
 			this.frame = frame;
@@ -201,7 +260,7 @@ final class ReDubStreams {
 			counters.clear();
 			nextAudio = new int[programmes];
 			next = 0;
-			for (MTSPacket p : psi(programmes)) {
+			for (MTSPacket p : psi) {
 				pending.add(cc(p));
 			}
 		}

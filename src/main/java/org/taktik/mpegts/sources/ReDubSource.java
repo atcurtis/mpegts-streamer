@@ -14,6 +14,7 @@ import java.util.Set;
 import com.google.common.base.Preconditions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.taktik.mpegts.AdtsCounter;
 import org.taktik.mpegts.MTSPacket;
 import org.taktik.mpegts.PATSection;
 import org.taktik.mpegts.PMTSection;
@@ -41,6 +42,13 @@ import org.taktik.mpegts.StreamTypes;
  * have been read; up to {@link #MAX_HELD} packets per input are held meanwhile, the oldest dropped
  * beyond that. The output ends as soon as either input ends.
  *
+ * <p>Jumps on either input (a source start, a PCR discontinuity_indicator, or a PCR that goes back
+ * or leaps forward more than {@link ReDubClock#JUMP_TICKS}) are absorbed. At a video jump the clock
+ * carries on one PCR interval after its last PCR, the video's source-start flags pass through, and
+ * no audio goes out from the jump until the packet that marks it has. At an audio jump the
+ * programme's audio is held until its next PES, which then plays at the end of the audio sent before
+ * the jump; the audio input's source-start flags are not passed on.
+ *
  * <p>Leave the Streamer's audio trimming at splices off with this source: ReDubSource sends audio
  * ahead of its play time, and the trimmer would cut it at every video jump.
  *
@@ -67,6 +75,21 @@ public class ReDubSource implements MTSSource {
 	private boolean ended;
 	/** A video packet that started a new source was dropped or replaced: the next one sent out is marked. */
 	private boolean pendingSourceStart;
+	/** Video clocks whose next PCR is a jump: a source start was read since their last PCR. */
+	private Set<ReDubClock> videoFlagged;
+	/** Clocks of video programmes with audio, waiting for their first PCR after a source start: audio waits too. */
+	private Set<ReDubClock> videoAwaiting;
+	/** Audio clocks re-based at a source start, whose next PCR is not a jump of its own. */
+	private Set<ReDubClock> audioFlagged;
+	/**
+	 * Audio clocks unanchored at a jump, and the elapsed time their programmes' next PES must start at.
+	 * The clock is anchored when that PES is read; until then none of the programme's audio can be sent
+	 * (its clock is unanchored, and the rest of a PES cut off by the jump is dropped), so it is held
+	 * back by construction, with no read-ahead.
+	 */
+	private Map<ReDubClock, Long> rebasing;
+	/** Per audio stream (programme << 32 | position): where its audio read so far ends. */
+	private Map<Long, AudioEnd> audioEnds;
 
 	private ReDubSource(MTSSource videoSource, MTSSource audioSource) {
 		this.videoSource = videoSource;
@@ -85,6 +108,11 @@ public class ReDubSource implements MTSSource {
 		ready = false;
 		ended = false;
 		pendingSourceStart = false;
+		videoFlagged = new HashSet<>();
+		videoAwaiting = new HashSet<>();
+		audioFlagged = new HashSet<>();
+		rebasing = new HashMap<>();
+		audioEnds = new HashMap<>();
 	}
 
 	@Override
@@ -100,13 +128,23 @@ public class ReDubSource implements MTSSource {
 				return end();
 			}
 			// Ties go to the video.
-			if (audio.due(audio.held.peekFirst()) < video.due(video.held.peekFirst())) {
+			if (audioMayGo() && audio.due(audio.held.peekFirst()) < video.due(video.held.peekFirst())) {
 				sendAudio(audio.held.pollFirst());
 			} else {
 				sendVideo(video.held.pollFirst());
 			}
 		}
 		return out.poll();
+	}
+
+	/**
+	 * Audio stamped from a video jump on must not go out before the packet that marks the jump: the
+	 * Streamer's Retimer re-anchors there. So audio waits from a source start until every receiving
+	 * clock's next PCR is read, while the mark waits for a video packet to carry it, and while a PCR
+	 * that jumped is still to go out.
+	 */
+	private boolean audioMayGo() {
+		return videoAwaiting.isEmpty() && !pendingSourceStart && !video.held.peekFirst().jump;
 	}
 
 	private MTSPacket end() {
@@ -155,17 +193,34 @@ public class ReDubSource implements MTSSource {
 		Entry entry = new Entry(packet);
 		int pid = packet.getPid();
 		video.readPsi(packet, entry);
+		if (packet.isSourceStart()) {
+			// Every clock's next PCR is a jump; audio waits for those of the programmes it goes to.
+			videoFlagged.addAll(video.clocks.values());
+			if (ready) {
+				for (int r = 0; r < video.programmes.size(); r++) {
+					ReDubClock clock = video.programmeClock(r);
+					if (clock != null && clock.anchored() && audioPartner(r) >= 0) {
+						videoAwaiting.add(clock);
+					}
+				}
+			}
+		}
 		Long pcr = pcr(packet);
 		if (pcr != null) {
 			ReDubClock clock = video.clock(pid);
-			switch (clock.observe(pcr, packet.isSourceStart() || discontinuity(packet))) {
+			boolean flagged = videoFlagged.remove(clock) | packet.isSourceStart() | discontinuity(packet);
+			long latest = clock.latestElapsed();
+			switch (clock.observe(pcr, flagged)) {
 				case FIRST -> clock.anchor(pcr, videoElapsed());
 				case CONTINUES -> {
 				}
 				case JUMP -> {
-					// Re-basing at jumps is not done yet: the clock keeps its offset.
+					// Elapsed time carries on one PCR interval after the last PCR.
+					clock.anchor(pcr, latest + Math.max(1, clock.lastInterval()));
+					entry.jump = true;
 				}
 			}
+			videoAwaiting.remove(clock);
 			video.notePcr(clock, pcr);
 		}
 		entry.pcrs = video.pcrs;
@@ -178,7 +233,9 @@ public class ReDubSource implements MTSSource {
 					if (ts != null) {
 						entry.programme = i;
 						entry.ts27 = ts * 300;
-						video.firsts.putIfAbsent(i, entry);
+						if (!ready) {
+							video.firsts.putIfAbsent(i, entry);
+						}
 					}
 					break;
 				}
@@ -259,15 +316,21 @@ public class ReDubSource implements MTSSource {
 		Entry entry = new Entry(packet);
 		int pid = packet.getPid();
 		audio.readPsi(packet, entry);
+		if (packet.isSourceStart() && !audio.clocks.isEmpty()) {
+			// A jump on every clock, absorbed: the flag is not passed on.
+			List<ReDubClock> clocks = new ArrayList<>(audio.clocks.values());
+			for (ReDubClock clock : clocks) {
+				audioJump(clock);
+			}
+			audioFlagged.addAll(clocks);
+			audio.forgetPcrs(clocks);
+		}
 		Long pcr = pcr(packet);
 		if (pcr != null) {
 			ReDubClock clock = audio.clock(pid);
-			switch (clock.observe(pcr, packet.isSourceStart() || discontinuity(packet))) {
-				case FIRST, CONTINUES -> {
-				}
-				case JUMP -> {
-					// Absorbing the audio input's jumps is not done yet: the clock keeps its offset.
-				}
+			boolean rebased = audioFlagged.remove(clock);
+			if (clock.observe(pcr, rebased || discontinuity(packet)) == ReDubClock.Pcr.JUMP && !rebased) {
+				audioJump(clock);
 			}
 			audio.notePcr(clock, pcr);
 		}
@@ -277,13 +340,90 @@ public class ReDubSource implements MTSSource {
 			entry.programme = stream[0];
 			entry.stream = stream[1];
 			// Audio before its programme's first PCR can't be timed.
-			entry.timed = audio.clocks.containsKey(audio.programmes.get(stream[0]).pmt.getPcrPid());
+			ReDubClock clock = audio.programmeClock(stream[0]);
+			entry.timed = clock != null;
+			AudioEnd end = audioEnds.computeIfAbsent(streamKey(stream[0], stream[1]), k -> new AudioEnd());
 			if (entry.timed && PesTimestamps.isPesStart(packet) && PesTimestamps.hasPts(packet.getPayload())) {
 				entry.ts27 = PesTimestamps.read(packet.getPayload(), PesTimestamps.PTS_OFFSET) * 300;
-				audio.firsts.putIfAbsent(stream[0], entry);
+				end.pes(entry.ts27, packet);
+				if (!ready) {
+					audio.firsts.putIfAbsent(stream[0], entry);
+				}
+				Long at = rebasing.get(clock);
+				if (at != null && !receivers(stream[0]).isEmpty()) {
+					// The programme's first PES after the jump starts where its audio before it ended.
+					clock.anchor(entry.ts27, at);
+					rebasing.remove(clock);
+				}
+			} else if (entry.timed) {
+				end.more(packet);
 			}
 		}
 		return entry;
+	}
+
+	private static long streamKey(int programme, int stream) {
+		return ((long) programme << 32) | stream;
+	}
+
+	/** The audio programmes whose PCR is on {@code clock}. */
+	private List<Integer> audioProgrammesOn(ReDubClock clock) {
+		List<Integer> on = new ArrayList<>();
+		if (audio.programmes != null) {
+			for (int p = 0; p < audio.programmes.size(); p++) {
+				if (audio.programmeClock(p) == clock) {
+					on.add(p);
+				}
+			}
+		}
+		return on;
+	}
+
+	/**
+	 * A jump on an audio clock. Once aligned, the clock is unanchored until its programmes' next PES,
+	 * which is to start at the end of their audio read so far. Before alignment, their audio starts
+	 * afresh from that PES: what is held of it is dropped, and it is aligned instead.
+	 */
+	private void audioJump(ReDubClock clock) {
+		List<Integer> programmes = audioProgrammesOn(clock);
+		if (!clock.anchored()) {
+			if (rebasing.containsKey(clock)) {
+				return; // already waiting for its next PES; the end stays the same
+			}
+			for (int p : programmes) {
+				audio.firsts.remove(p);
+				for (Entry e : audio.held) {
+					if (e.programme == p) {
+						e.timed = false;
+					}
+				}
+			}
+			forgetEnds(programmes);
+			return;
+		}
+		long end = Long.MIN_VALUE;
+		for (Map.Entry<Long, AudioEnd> e : audioEnds.entrySet()) {
+			if (programmes.contains((int) (e.getKey() >> 32)) && e.getValue().end() != Long.MIN_VALUE) {
+				end = Math.max(end, clock.toElapsed(e.getValue().end()));
+			}
+		}
+		if (end == Long.MIN_VALUE) {
+			end = clock.latestElapsed();
+		}
+		forgetEnds(programmes);
+		// The rest of a PES cut off by the jump is not sent.
+		started.removeIf(key -> programmes.contains((int) (key >> 32)));
+		clock.unanchor();
+		rebasing.put(clock, end);
+	}
+
+	/** The PES read of these programmes' streams belong to a timeline that has ended. */
+	private void forgetEnds(List<Integer> programmes) {
+		for (Map.Entry<Long, AudioEnd> e : audioEnds.entrySet()) {
+			if (programmes.contains((int) (e.getKey() >> 32))) {
+				e.getValue().jumped();
+			}
+		}
 	}
 
 	private void sendAudio(Entry entry) {
@@ -291,16 +431,16 @@ public class ReDubSource implements MTSSource {
 		if (entry.programme < 0 || !entry.timed || !packet.isContainsPayload()) {
 			return;
 		}
-		long key = ((long) entry.programme << 32) | entry.stream;
+		ReDubClock audioClock = audio.programmeClock(entry.programme);
+		if (audioClock == null || !audioClock.anchored()) {
+			return; // re-basing after a jump: its next PES, when read, anchors it
+		}
+		long key = streamKey(entry.programme, entry.stream);
 		if (!started.contains(key)) {
 			if (!PesTimestamps.isPesStart(packet)) {
 				return; // the rest of a PES whose start wasn't sent
 			}
 			started.add(key);
-		}
-		ReDubClock audioClock = audio.programmeClock(entry.programme);
-		if (audioClock == null || !audioClock.anchored()) {
-			return;
 		}
 		for (int receiver : receivers(entry.programme)) {
 			ReDubClock videoClock = video.programmeClock(receiver);
@@ -497,9 +637,53 @@ public class ReDubSource implements MTSSource {
 		boolean timed;
 		/** A frame's earliest timestamp, or an audio PES's PTS (27 MHz); -1 if neither. */
 		long ts27 = -1;
+		/** Video: carries a PCR at which its clock jumped. */
+		boolean jump;
 
 		Entry(MTSPacket packet) {
 			this.packet = packet;
+		}
+	}
+
+	/**
+	 * Where one audio stream's audio ends, in its clock's source time: the latest PES's PTS plus its
+	 * duration, from its ADTS frames, or failing that the smallest step seen between PES.
+	 */
+	private static final class AudioEnd {
+		private long lastPts27 = Long.MIN_VALUE;
+		private long smallestStep;
+		private AdtsCounter adts;
+
+		/** A PES starts, at {@code pts27}. */
+		void pes(long pts27, MTSPacket packet) {
+			if (lastPts27 != Long.MIN_VALUE && pts27 > lastPts27) {
+				long step = pts27 - lastPts27;
+				smallestStep = smallestStep == 0 ? step : Math.min(smallestStep, step);
+			}
+			lastPts27 = pts27;
+			adts = AdtsCounter.forPesStart(packet);
+		}
+
+		/** The rest of the PES. */
+		void more(MTSPacket packet) {
+			if (adts != null && !adts.accept(packet)) {
+				adts = null;
+			}
+		}
+
+		/** The jump ends this timeline: no step is measured across it. */
+		void jumped() {
+			lastPts27 = Long.MIN_VALUE;
+			adts = null;
+		}
+
+		/** Long.MIN_VALUE if no PES was read since the last jump. */
+		long end() {
+			if (lastPts27 == Long.MIN_VALUE) {
+				return Long.MIN_VALUE;
+			}
+			long ticks = adts != null ? adts.ticks() : 0;
+			return lastPts27 + (ticks > 0 ? ticks : smallestStep);
 		}
 	}
 
@@ -572,6 +756,13 @@ public class ReDubSource implements MTSSource {
 		void notePcr(ReDubClock clock, long pcr27) {
 			Map<ReDubClock, Long> next = new HashMap<>(pcrs);
 			next.put(clock, pcr27);
+			pcrs = next;
+		}
+
+		/** Their PCRs before a jump no longer say when what follows is due. */
+		void forgetPcrs(List<ReDubClock> forgotten) {
+			Map<ReDubClock, Long> next = new HashMap<>(pcrs);
+			next.keySet().removeAll(forgotten);
 			pcrs = next;
 		}
 
