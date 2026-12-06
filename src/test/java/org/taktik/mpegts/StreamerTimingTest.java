@@ -292,4 +292,97 @@ public class StreamerTimingTest {
 		long hour = 27_000_000L * 3600;
 		assertTrue(firstPcrAfterSplice(run(spliceWithCorruptPts(), null, Duration.ofHours(2))) >= hour);
 	}
+
+	/** Records the order of every call the streamer makes on its sink. */
+	private static final class RecordingSink implements MTSSink {
+		final List<String> events = new java.util.concurrent.CopyOnWriteArrayList<>();
+		final List<byte[]> sent = new ArrayList<>();
+		java.time.Instant startedAt;
+
+		@Override
+		public void start(java.time.Instant outputTimeZero) {
+			startedAt = outputTimeZero;
+			events.add("start");
+		}
+
+		@Override
+		public void discontinuity() {
+			events.add("discontinuity");
+		}
+
+		@Override
+		public void send(MTSPacket packet) {
+			events.add("send " + sent.size());
+			sent.add(TestPackets.bytes(packet));
+		}
+
+		@Override
+		public void close() {
+		}
+
+		/** The index of the packet sent just after each discontinuity() call. */
+		List<Integer> discontinuitiesBefore() {
+			List<Integer> before = new ArrayList<>();
+			for (int i = 0; i < events.size(); i++) {
+				if (events.get(i).equals("discontinuity")) {
+					before.add(Integer.parseInt(events.get(i + 1).substring("send ".length())));
+				}
+			}
+			return before;
+		}
+	}
+
+	private RecordingSink record(MTSSource source, Duration threshold, FakeOutputClock clock) throws Exception {
+		RecordingSink sink = new RecordingSink();
+		Streamer.StreamerBuilder builder = Streamer.builder().setSource(source).setSink(sink).setClock(clock);
+		if (threshold != null) {
+			builder.setDiscontinuityThreshold(threshold);
+		}
+		Streamer streamer = builder.build();
+		streamer.stream();
+		streamer.join();
+		return sink;
+	}
+
+	@Test
+	public void sinkIsStartedOnceBeforeAnyPacket() throws Exception {
+		java.time.Instant before = java.time.Instant.now();
+		RecordingSink sink = record(MTSSources.from(sample()), null, new FakeOutputClock(0));
+		assertEquals("start", sink.events.get(0));
+		assertEquals(1, sink.events.stream().filter("start"::equals).count());
+		assertTrue(!sink.startedAt.isBefore(before) && !sink.startedAt.isAfter(java.time.Instant.now()));
+	}
+
+	@Test
+	public void sinkHearsEveryReanchorBeforeTheNextPacket() throws Exception {
+		RecordingSink sink = record(splice(), null, new FakeOutputClock(0));
+		assertEquals(List.of(0, PACKETS_PER_COPY), sink.discontinuitiesBefore());
+	}
+
+	@Test
+	public void sinkHearsStallReanchor() throws Exception {
+		RecordingSink sink = record(withGap(), Duration.ofMillis(200), new FakeOutputClock(0));
+		List<Integer> before = sink.discontinuitiesBefore();
+		assertEquals(2, before.size(), "start-up and the re-anchor after the gap: " + before);
+		assertEquals(0, before.get(0));
+		// Packets before the gap keep their indices; the re-anchor happens at the first PCR after it.
+		int reanchor = before.get(1);
+		assertTrue(reanchor >= GAP_FROM, "re-anchored at " + reanchor);
+		assertTrue(TestPackets.readPcr(sink.sent.get(reanchor)) != null, "re-anchored at a PCR");
+		for (int i = GAP_FROM; i < reanchor; i++) {
+			assertEquals(null, TestPackets.readPcr(sink.sent.get(i)), "no PCR between the gap and the re-anchor");
+		}
+	}
+
+	@Test
+	public void outputTimeAdvancesWithClock() throws Exception {
+		FakeOutputClock clock = new FakeOutputClock(5_000);
+		RecordingSink sink = new RecordingSink();
+		Streamer streamer = Streamer.builder().setSource(MTSSources.from(sample())).setSink(sink).setClock(clock).build();
+		assertEquals(Duration.ZERO, streamer.getOutputTime());
+		streamer.stream();
+		streamer.join();
+		assertEquals(Duration.ofNanos(clock.nanoTime() - 5_000), streamer.getOutputTime());
+		assertTrue(streamer.getOutputTime().compareTo(Duration.ofSeconds(20)) > 0);
+	}
 }

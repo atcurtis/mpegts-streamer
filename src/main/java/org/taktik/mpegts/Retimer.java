@@ -72,6 +72,7 @@ final class Retimer {
 	private final Map<Integer, Clock> clocksByPid = new HashMap<>();
 	private long latestSentTicks;
 	private Long sharedAnchor;
+	private long reanchorCount;
 
 	Retimer(long thresholdTicks, int maxHeldPackets) {
 		this(thresholdTicks, DEFAULT_MAX_LEAD_TICKS, maxHeldPackets);
@@ -87,6 +88,11 @@ final class Retimer {
 		this.thresholdTicks = thresholdTicks;
 		this.maxLeadTicks = maxLeadTicks;
 		this.maxHeldPackets = maxHeldPackets;
+	}
+
+	/** How many times the output timebase has been re-anchored, including at the first new source. */
+	long reanchorCount() {
+		return reanchorCount;
 	}
 
 	/** Sets the PCR PID and elementary stream PIDs of the program described by the PMT on {@code pmtPid}. */
@@ -220,6 +226,7 @@ final class Retimer {
 
 	private void discontinuity(String reason) {
 		log.info("Re-anchoring output timebase: {}", reason);
+		reanchorCount++;
 		for (Clock clock : clocksByPcrPid.values()) {
 			clock.offset = null;
 		}

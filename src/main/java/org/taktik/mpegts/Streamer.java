@@ -2,6 +2,7 @@ package org.taktik.mpegts;
 
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -36,7 +37,8 @@ public class Streamer {
 	private final long discontinuityThresholdTicks;
 	private final long maxTimestampLeadTicks;
 	private Retimer retimer;
-	private long startNanos;
+	private volatile long startNanos;
+	private volatile boolean started;
 
 	private Thread bufferingThread;
 	private Thread streamingThread;
@@ -59,6 +61,9 @@ public class Streamer {
 		streamingShouldStop = false;
 		retimer = new Retimer(discontinuityThresholdTicks, maxTimestampLeadTicks, bufferSize);
 		startNanos = clock.nanoTime();
+		Instant outputTimeZero = Instant.now();
+		started = true;
+		sink.start(outputTimeZero);
 		log.info("PreBuffering {} packets", bufferSize);
 		try {
 			preBuffer();
@@ -98,8 +103,17 @@ public class Streamer {
 	}
 
 
+	/** The output clock now: the time since {@link #stream()} was called, or zero before that. */
+	public Duration getOutputTime() {
+		if (!started) {
+			return Duration.ZERO;
+		}
+		return Duration.ofNanos(clock.nanoTime() - startNanos);
+	}
+
 	private void internalStream() {
 		long packetCount = 0;
+		long reanchorsSeen = -1;
 		while (!streamingShouldStop) {
 			MTSPacket packet;
 			// Wait briefly rather than spin when the buffer is empty.
@@ -129,6 +143,15 @@ public class Streamer {
 				}
 				if (streamingShouldStop) {
 					break;
+				}
+				if (retimer.reanchorCount() != reanchorsSeen) {
+					// The first packet, and the first after each re-anchor, starts a new timeline.
+					reanchorsSeen = retimer.reanchorCount();
+					try {
+						sink.discontinuity();
+					} catch (RuntimeException e) {
+						log.error("Error notifying sink of a discontinuity", e);
+					}
 				}
 				try {
 					sink.send(scheduled.packet());
