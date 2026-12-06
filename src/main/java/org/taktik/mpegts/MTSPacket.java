@@ -53,7 +53,7 @@ public class MTSPacket extends PacketSupport {
 
 			public void setValue(long value) {
 				base = value / 300;
-				extension = (int)value % 300;
+				extension = (int) (value % 300);
 				field.markDirty();
 			}
 

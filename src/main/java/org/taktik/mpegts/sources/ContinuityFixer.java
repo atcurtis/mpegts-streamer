@@ -5,6 +5,7 @@ import java.util.Map;
 
 import com.google.common.collect.Maps;
 import org.taktik.mpegts.MTSPacket;
+import org.taktik.mpegts.PesTimestamps;
 
 
 /**
@@ -22,11 +23,6 @@ import org.taktik.mpegts.MTSPacket;
  * then {@link #nextSource()} after the last packet of the current source and before the first packet of the next source.
  */
 public class ContinuityFixer {
-	// Byte offsets in a PES packet header of the PTS and DTS fields, each 5 bytes long.
-	private static final int PES_PTS_OFFSET = 9;
-	private static final int PES_DTS_OFFSET = 14;
-	private static final int PES_TIMESTAMP_LENGTH = 5;
-
 	private Map<Integer, MTSPacket> pcrPackets;
 	private Map<Integer, MTSPacket> allPackets;
 	private Map<Integer, Long> ptss;
@@ -124,58 +120,24 @@ public class ContinuityFixer {
 	private void fixPTS(MTSPacket tsPacket, int pid) {
 		// Only a packet with payload_unit_start_indicator set begins a PES. Elsewhere, 00 00 01
 		// is a start code inside the elementary stream (e.g. an MPEG-2 slice), not a PES header.
-		if (tsPacket.isContainsPayload() && tsPacket.isPayloadUnitStartIndicator()) {
+		if (PesTimestamps.isPesStart(tsPacket)) {
 			ByteBuffer payload = tsPacket.getPayload();
-			if (payload.limit() >= PES_PTS_OFFSET + PES_TIMESTAMP_LENGTH
-					&& ((payload.get(0) & 0xff) == 0) && ((payload.get(1) & 0xff) == 0) && ((payload.get(2) & 0xff) == 1)) {
-				int ptsDtsFlags = (payload.get(7) >> 6) & 0x3;
-				boolean hasPts = (ptsDtsFlags & 0x2) != 0;
-				boolean hasDts = ptsDtsFlags == 0x3 && payload.limit() >= PES_DTS_OFFSET + PES_TIMESTAMP_LENGTH;
-				if (hasPts) {
-					long pts = readTimestamp(payload, PES_PTS_OFFSET);
-					if (!firstPTSsOfCurrentSource.containsKey(pid)) {
-						firstPTSsOfCurrentSource.put(pid, pts);
-					}
-					if (!firstSource) {
-						// PTS and DTS share a timeline, so both move by the same amount.
-						long shift = Math.round(getTimeGap(pid) / 300.0) + 100 * ((27_000_000 / 300) / 1_000);
-						pts += shift;
-						writeTimestamp(payload, PES_PTS_OFFSET, pts);
-						if (hasDts) {
-							writeTimestamp(payload, PES_DTS_OFFSET, readTimestamp(payload, PES_DTS_OFFSET) + shift);
-						}
-						payload.rewind();
-					}
-
-					ptss.put(pid, pts);
+			if ((PesTimestamps.ptsDtsFlags(payload) & 0x2) != 0) {
+				long pts = PesTimestamps.read(payload, PesTimestamps.PTS_OFFSET);
+				if (!firstPTSsOfCurrentSource.containsKey(pid)) {
+					firstPTSsOfCurrentSource.put(pid, pts);
 				}
+				if (!firstSource) {
+					// PTS and DTS share a timeline, so both move by the same amount.
+					long shift = Math.round(getTimeGap(pid) / 300.0) + 100 * ((27_000_000 / 300) / 1_000);
+					PesTimestamps.shift(payload, shift);
+					payload.rewind();
+					pts += shift;
+				}
+
+				ptss.put(pid, pts);
 			}
 		}
-	}
-
-	/**
-	 * Reads a 33-bit PES timestamp (PTS or DTS) stored in 5 bytes as
-	 * {@code '00xx' [32..30] 1 | [29..15] 1 | [14..0] 1}.
-	 */
-	static long readTimestamp(ByteBuffer payload, int offset) {
-		return ((payload.get(offset) & 0x0EL) << 29)
-				| ((payload.get(offset + 1) & 0xFFL) << 22)
-				| ((payload.get(offset + 2) & 0xFEL) << 14)
-				| ((payload.get(offset + 3) & 0xFFL) << 7)
-				| ((payload.get(offset + 4) & 0xFEL) >> 1);
-	}
-
-	/**
-	 * Writes a 33-bit PES timestamp, keeping the 4-bit prefix already in the first byte
-	 * ('0010' for a lone PTS, '0011' for a PTS followed by a DTS, '0001' for a DTS).
-	 */
-	static void writeTimestamp(ByteBuffer payload, int offset, long timestamp) {
-		int prefix = payload.get(offset) & 0xF0;
-		payload.put(offset, (byte) (prefix | ((timestamp >> 29) & 0x0E) | 0x1));
-		payload.put(offset + 1, (byte) (timestamp >> 22));
-		payload.put(offset + 2, (byte) (((timestamp >> 14) & 0xFE) | 0x1));
-		payload.put(offset + 3, (byte) (timestamp >> 7));
-		payload.put(offset + 4, (byte) (((timestamp << 1) & 0xFE) | 0x1));
 	}
 
 	private long getTimeGap(int pid) {
