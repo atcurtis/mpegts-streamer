@@ -18,6 +18,8 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.taktik.mpegts.sinks.TeeSink;
+import org.taktik.mpegts.sinks.UDPTransport;
 import org.taktik.mpegts.sinks.hls.HLSSink;
 import org.taktik.mpegts.sources.MTSSource;
 import org.taktik.mpegts.sources.MTSSources;
@@ -27,8 +29,10 @@ import org.taktik.mpegts.sources.ProgMTSSource;
  * The {@link StreamerTest} media, looped several times, streamed in real time into an {@link HLSSink}.
  *
  * <p>Writes to {@code /dev/shm/hls_live} (or the {@code hls.dir} system property), so the live
- * output can be served and watched while the test runs: open {@code master.m3u8} in VLC. Takes
- * about as long as the media plays, {@value #LOOPS} × 30 s.
+ * output can be served and watched while the test runs: open {@code master.m3u8} in VLC. The same
+ * stream also goes to UDP, as in {@link StreamerTest} ({@code udp://@:1234}), through a
+ * {@link TeeSink}, so the two can be compared at each splice. Takes about as long as the media
+ * plays, {@value #LOOPS} × 30 s.
  */
 public class StreamerHLSTest {
 
@@ -68,10 +72,17 @@ public class StreamerHLSTest {
 				.loops(LOOPS)
 				.setFixContinuity(true)
 				.build();
-		Streamer streamer = Streamer.builder().setSource(source).setSink(sink).build();
+		UDPTransport udp = UDPTransport.builder()
+				.setAddress("127.0.0.1")
+				.setPort(1234)
+				.setSoTimeout(5000)
+				.setTtl(1)
+				.build();
+		TeeSink tee = TeeSink.of(sink, udp);
+		Streamer streamer = Streamer.builder().setSource(source).setSink(tee).build();
 		streamer.stream();
 		streamer.join();
-		sink.close();
+		tee.close();
 
 		String playlist = Files.readString(dir.resolve("out_0.m3u8"));
 		LOGGER.info("Final playlist:\n{}", playlist);
