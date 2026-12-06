@@ -42,6 +42,14 @@ final class MediaExperiments {
 	/** The media's first programme number; the rest follow on. */
 	static final int FIRST_PROGRAM = 101;
 
+	/**
+	 * The Streamer's buffer, which is also how far it looks ahead at a splice. It covers about 2.5 s of
+	 * the media (about 10 Mbit/s), more than the 1 s the Retimer looks for each stream's first
+	 * timestamp in. {@code wip}'s 16 packets were too few: streams not seen ahead were assumed to
+	 * start at their PCR, which put every splice of the short cdtv loop about 0.75 s late.
+	 */
+	static final int LOOK_AHEAD_PACKETS = 16_384;
+
 	private static final Logger LOGGER = LoggerFactory.getLogger(MediaExperiments.class);
 	private static final Pattern OWN_FILES = Pattern.compile("master\\.m3u8|out_\\d+(_\\d+\\.ts|\\.m3u8)(\\.tmp)?");
 	/** The media's four programmes, all on the same ladder: number, bandwidth, width, height. */

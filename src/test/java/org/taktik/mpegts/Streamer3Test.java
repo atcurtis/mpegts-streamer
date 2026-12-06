@@ -1,5 +1,6 @@
 package org.taktik.mpegts;
 
+import static org.taktik.mpegts.MediaExperiments.LOOK_AHEAD_PACKETS;
 import static org.taktik.mpegts.MediaExperiments.media;
 
 import java.time.Duration;
@@ -57,7 +58,7 @@ public class Streamer3Test {
 			MediaExperiments.run(Streamer.builder()
 					.setSource(source)
 					.setSink(sink)
-					.setBufferSize(16)
+					.setBufferSize(LOOK_AHEAD_PACKETS)
 					.build());
 		}
 	}
