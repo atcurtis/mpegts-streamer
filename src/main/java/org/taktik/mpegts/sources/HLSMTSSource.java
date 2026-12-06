@@ -2,6 +2,12 @@ package org.taktik.mpegts.sources;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -10,9 +16,13 @@ import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import com.google.common.base.Preconditions;
+import com.google.common.io.ByteSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.taktik.mpegts.MTSPacket;
@@ -21,8 +31,8 @@ import org.taktik.mpegts.MTSPacket;
  * One variant of an on-demand HLS stream, its {@code .ts} segments played back to back.
  *
  * <p>The playlists are read, and checked, when the source is built. Each segment is fetched whole
- * on a virtual thread, {@code readAhead} segments ahead of the one playing, through
- * {@link URIMTSSource}, so HTTP segments get its resume and retries.
+ * on a virtual thread, {@code readAhead} segments ahead of the one playing. An HTTP segment is
+ * tried three times, each attempt bounded by {@code segmentTimeout}; no HEAD request is needed.
  *
  * <p>The first packet after {@code #EXT-X-DISCONTINUITY} is marked as a source start, so the
  * {@code Streamer} re-anchors there. A segment that can't be fetched is logged and skipped, and the
@@ -39,9 +49,66 @@ public final class HLSMTSSource implements ResettableMTSSource {
 		List<MTSPacket> fetch(URI uri) throws Exception;
 	}
 
-	/** Drains a {@link URIMTSSource} of the segment into a list. */
-	static final SegmentFetcher DEFAULT_FETCHER = uri -> {
-		URIMTSSource source = URIMTSSource.builder().setURI(uri).build();
+	/** How many times an HTTP segment is tried before it is skipped. */
+	static final int ATTEMPTS = 3;
+	static final Duration DEFAULT_SEGMENT_TIMEOUT = Duration.ofSeconds(30);
+	private static final HttpClient HTTP = HttpClient.newBuilder()
+			.connectTimeout(Duration.ofSeconds(10))
+			.followRedirects(HttpClient.Redirect.NORMAL)
+			.build();
+
+	/** The fetcher used unless a test sets one, with the default timeout. */
+	static final SegmentFetcher DEFAULT_FETCHER = fetcher(DEFAULT_SEGMENT_TIMEOUT);
+
+	/**
+	 * Reads {@code file:} segments from disk, and fetches {@code http(s):} ones with a GET, trying
+	 * {@link #ATTEMPTS} times on an I/O error, a 5xx or a 429. Each attempt must finish, body
+	 * included, within {@code timeout}; a cancelled or timed-out fetch aborts its request.
+	 */
+	static SegmentFetcher fetcher(Duration timeout) {
+		return uri -> packets(read(uri, timeout));
+	}
+
+	private static byte[] read(URI uri, Duration timeout) throws IOException, InterruptedException {
+		String scheme = String.valueOf(uri.getScheme()).toLowerCase(java.util.Locale.ROOT);
+		if (scheme.equals("file")) {
+			return Files.readAllBytes(Path.of(uri));
+		}
+		if (!scheme.equals("http") && !scheme.equals("https")) {
+			throw new IOException("unsupported URI scheme: " + uri);
+		}
+		HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).GET().build();
+		IOException last = null;
+		for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
+			CompletableFuture<HttpResponse<byte[]>> response =
+					HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
+			try {
+				HttpResponse<byte[]> r = response.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+				int status = r.statusCode();
+				if (status / 100 == 2) {
+					return r.body();
+				}
+				last = new IOException("GET " + uri + ": HTTP " + status);
+				if (status / 100 != 5 && status != 429) {
+					throw last;
+				}
+			} catch (TimeoutException e) {
+				response.cancel(true);
+				last = new IOException("GET " + uri + ": no complete response in " + timeout.toMillis() + " ms");
+			} catch (InterruptedException e) {
+				response.cancel(true);
+				throw e;
+			} catch (ExecutionException e) {
+				last = e.getCause() instanceof IOException io ? io : new IOException(e.getCause());
+			}
+			log.debug("Segment {}: attempt {} of {} failed: {}", uri, attempt, ATTEMPTS, last.toString());
+		}
+		throw last;
+	}
+
+	/** The whole packets in {@code bytes}, found and parsed as a file of them would be. */
+	private static List<MTSPacket> packets(byte[] bytes) throws Exception {
+		MTSSource source = MTSSources.from(ByteSource.wrap(bytes));
 		try {
 			List<MTSPacket> packets = new ArrayList<>();
 			for (MTSPacket p; (p = source.nextPacket()) != null; ) {
@@ -51,7 +118,7 @@ public final class HLSMTSSource implements ResettableMTSSource {
 		} finally {
 			source.close();
 		}
-	};
+	}
 
 	private final URI uri;
 	private final List<HLSPlaylists.Segment> segments;
@@ -164,7 +231,8 @@ public final class HLSMTSSource implements ResettableMTSSource {
 		private URI uri;
 		private int variant;
 		private int readAhead = 1;
-		private SegmentFetcher fetcher = DEFAULT_FETCHER;
+		private Duration segmentTimeout = DEFAULT_SEGMENT_TIMEOUT;
+		private SegmentFetcher fetcher;
 
 		private Builder() {
 		}
@@ -189,6 +257,13 @@ public final class HLSMTSSource implements ResettableMTSSource {
 			return this;
 		}
 
+		/** How long one attempt at fetching a segment, body included, may take; default 30 s. */
+		public Builder segmentTimeout(Duration timeout) {
+			Preconditions.checkArgument(timeout.toMillis() > 0, "segmentTimeout must be positive");
+			this.segmentTimeout = timeout;
+			return this;
+		}
+
 		Builder fetcher(SegmentFetcher fetcher) {
 			this.fetcher = Objects.requireNonNull(fetcher, "fetcher");
 			return this;
@@ -197,7 +272,8 @@ public final class HLSMTSSource implements ResettableMTSSource {
 		/** Reads and checks the playlists: a bad URI or an unsupported playlist fails here. */
 		public HLSMTSSource build() throws IOException {
 			Objects.requireNonNull(uri, "uri");
-			return new HLSMTSSource(uri, HLSPlaylists.segments(uri, variant), readAhead, fetcher);
+			return new HLSMTSSource(uri, HLSPlaylists.segments(uri, variant), readAhead,
+					fetcher != null ? fetcher : HLSMTSSource.fetcher(segmentTimeout));
 		}
 	}
 }
