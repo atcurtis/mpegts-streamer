@@ -64,6 +64,11 @@ public class PATSection extends PSISection {
         return pids;
     }
 
+    /** The programs this PAT lists, in order (network PID entries excluded). */
+    public PROGSection[] getPrograms() {
+        return progSections.clone();
+    }
+
     public boolean containsProgram(int pid) {
         for (PROGSection prog: progSections) {
             if (prog.pid == pid) {
