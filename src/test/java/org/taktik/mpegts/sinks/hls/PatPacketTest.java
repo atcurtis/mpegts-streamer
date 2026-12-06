@@ -37,4 +37,14 @@ public class PatPacketTest {
 		assertEquals(0, PatPacket.build(1, 1, 4096, 16)[3] & 0x0f);
 		assertTrue((PatPacket.build(1, 1, 4096, 5)[3] & 0x10) != 0);
 	}
+
+	@Test
+	public void bytesAreUnchangedByTheMoveToPsiPackets() {
+		// PatPacket.build(1, 1, 0x1000, 3) as it was before it used PsiPackets: these bytes, then 0xff.
+		byte[] expected = new byte[org.taktik.mpegts.Constants.MPEGTS_PACKET_SIZE];
+		java.util.Arrays.fill(expected, (byte) 0xff);
+		byte[] head = java.util.HexFormat.of().parseHex("474000130000b00d0001c100000001f0002ab104b2");
+		System.arraycopy(head, 0, expected, 0, head.length);
+		org.junit.jupiter.api.Assertions.assertArrayEquals(expected, PatPacket.build(1, 1, 0x1000, 3));
+	}
 }
