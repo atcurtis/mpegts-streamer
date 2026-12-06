@@ -97,7 +97,7 @@ public class ProgramMuxMTSSourceTest {
 	 * The elementary-stream packets the muxer should pass on from {@code packets}: those on a PID of
 	 * the first programme's PMT (or its PCR PID), from the first PMT on.
 	 */
-	private static List<byte[]> expectedEs(List<MTSPacket> packets) {
+	static List<byte[]> expectedEs(List<MTSPacket> packets) {
 		SectionAssembler sections = new SectionAssembler();
 		int pmtPid = -1;
 		Set<Integer> pids = new HashSet<>();

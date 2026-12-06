@@ -96,6 +96,11 @@ public class MTSSources {
 		return HLSMTSSource.builder().uri(uri).build();
 	}
 
+	/** Every variant of an on-demand HLS master playlist, one programme each. */
+	public static MultiVariantHLSMTSSource hlsAllVariants(URI master) throws IOException {
+		return MultiVariantHLSMTSSource.builder().uri(master).build();
+	}
+
 	public static ResettableMTSSource nullSource() {
 		return NullMTSSource.INSTANCE;
 	}
