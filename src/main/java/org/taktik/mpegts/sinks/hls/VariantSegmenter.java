@@ -122,7 +122,7 @@ final class VariantSegmenter {
 		if (pid == videoPid) {
 			Long pts = videoPts(packet);
 			if (pts != null && detector.isKeyFrameStart(packet)
-					&& (open == null || forceCut || pts - openStartPts >= segmentDurationTicks)) {
+					&& (!everOpened || forceCut || pts - openStartPts >= segmentDurationTicks)) {
 				cut = cut(pts);
 			}
 			if (pts != null && open != null) {
@@ -173,26 +173,29 @@ final class VariantSegmenter {
 		boolean discontinuity = nextIsDiscontinuity;
 		nextIsDiscontinuity = false;
 		long sequence = playlist.nextSequence();
+		// The schedule moves on even if this segment can't be written, so the next cut lands where
+		// the other variants cut, and the cut is still reported so the subtitles stay numbered alike.
+		openStartPts = pts;
+		everOpened = true;
+		Cut cut = new Cut(sequence, pts, discontinuity, previousEnd);
 		Path file = dir.resolve(fileName(sequence));
 		try {
 			open = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
 					StandardOpenOption.WRITE);
 		} catch (IOException e) {
-			log.warn("Can't open HLS segment {}; skipping to the next key frame: {}", file, e.toString());
+			log.warn("Can't open HLS segment {}; skipping it: {}", file, e.toString());
 			abandon(file);
-			return null;
+			return cut;
 		}
 		openSequence = sequence;
-		openStartPts = pts;
 		openDiscontinuity = discontinuity;
-		everOpened = true;
 		maxVideoPts = pts;
 		lastDecodeTime = Long.MIN_VALUE;
 		writeRaw(PatPacket.build(transportStreamId, programNumber, pmtPid, patCounter++));
 		for (byte[] pmt : pmtPackets) {
 			writeRaw(withCounter(pmt, pmtCounter++));
 		}
-		return open == null ? null : new Cut(sequence, pts, discontinuity, previousEnd);
+		return cut;
 	}
 
 	private String fileName(long sequence) {
@@ -270,7 +273,7 @@ final class VariantSegmenter {
 			}
 		} catch (IOException e) {
 			Path file = dir.resolve(fileName(openSequence));
-			log.warn("Can't write HLS segment {}; skipping to the next key frame: {}", file, e.toString());
+			log.warn("Can't write HLS segment {}; skipping the rest of it: {}", file, e.toString());
 			try {
 				open.close();
 			} catch (IOException ignored) {
@@ -281,11 +284,13 @@ final class VariantSegmenter {
 		}
 	}
 
-	/** Gives up on a segment: its number is never used again, and the next one starts at a key frame as a discontinuity. */
+	/**
+	 * Gives up on a segment: its number is never used again, and the next segment starts at the next
+	 * scheduled cut, as a discontinuity, so cuts stay where the other variants make theirs.
+	 */
 	private void abandon(Path file) {
 		open = null;
 		playlist.abandonSequence();
-		forceCut = true;
 		nextIsDiscontinuity = true;
 		try {
 			Files.deleteIfExists(file);

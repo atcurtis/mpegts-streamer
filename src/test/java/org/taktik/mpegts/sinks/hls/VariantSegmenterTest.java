@@ -201,6 +201,28 @@ public class VariantSegmenterTest {
 	}
 
 	@Test
+	public void ioErrorKeepsTheCutSchedule() throws Exception {
+		// 2 s target, key frames every second: an error-free variant cuts at 0, 2, 4 and 6 s.
+		frames(0, TWO_S - FRAME, 90_000);
+		assertTrue(dir.toFile().setWritable(false));
+		Assumptions.assumeFalse(Files.isWritable(dir), "running as a user who can write anywhere");
+		try {
+			frames(TWO_S, TWO_S, 90_000); // closes 0; opening 1 fails
+		} finally {
+			assertTrue(dir.toFile().setWritable(true));
+		}
+		frames(TWO_S + FRAME, 3 * TWO_S, 90_000);
+		assertEquals(List.of(0L, TWO_S, 2 * TWO_S, 3 * TWO_S), cuts.stream().map(VariantSegmenter.Cut::startPts90k).toList(),
+				"cuts stay on the 2 s schedule, not at the key frame after the failure");
+		assertEquals(List.of(0L, 1L, 2L, 3L), cuts.stream().map(VariantSegmenter.Cut::sequence).toList(),
+				"the failed segment's cut is still reported, so subtitles keep the same numbers");
+		String text = playlistText();
+		assertFalse(text.contains("out_0_1.ts"), text);
+		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n#EXTINF:2.000,\nout_0_2.ts\n"), text);
+		assertEquals(2 * TWO_S, TestPackets.readPts(packets("out_0_2.ts").get(2)));
+	}
+
+	@Test
 	public void closeWritesEndlist() throws Exception {
 		frames(0, TWO_S, 90_000);
 		segmenter.close();
