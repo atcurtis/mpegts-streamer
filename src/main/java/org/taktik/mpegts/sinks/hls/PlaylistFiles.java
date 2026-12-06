@@ -7,6 +7,13 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
 
+import io.lindstrom.m3u8.model.AlternativeRendition;
+import io.lindstrom.m3u8.model.MediaType;
+import io.lindstrom.m3u8.model.MultivariantPlaylist;
+import io.lindstrom.m3u8.model.Resolution;
+import io.lindstrom.m3u8.model.Variant;
+import io.lindstrom.m3u8.parser.MultivariantPlaylistParser;
+
 /** Writing playlists so a web server never serves a half-written one, and the master playlist. */
 final class PlaylistFiles {
 	private PlaylistFiles() {
@@ -29,26 +36,33 @@ final class PlaylistFiles {
 
 	/** @param subtitles null when there is no subtitle track */
 	static String renderMaster(List<VariantEntry> variants, SubtitleEntry subtitles) {
-		StringBuilder text = new StringBuilder();
-		text.append("#EXTM3U\n");
-		text.append("#EXT-X-VERSION:6\n");
-		text.append("#EXT-X-INDEPENDENT-SEGMENTS\n");
+		MultivariantPlaylist.Builder playlist = MultivariantPlaylist.builder()
+				.version(6)
+				.independentSegments(true);
 		if (subtitles != null) {
-			text.append("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"").append(subtitles.name())
-					.append("\",LANGUAGE=\"").append(subtitles.language())
-					.append("\",DEFAULT=YES,AUTOSELECT=YES,URI=\"").append(subtitles.uri()).append("\"\n");
+			playlist.addAlternativeRenditions(AlternativeRendition.builder()
+					.type(MediaType.SUBTITLES)
+					.groupId("subs")
+					.name(subtitles.name())
+					.language(subtitles.language())
+					.defaultRendition(true)
+					.autoSelect(true)
+					.uri(subtitles.uri())
+					.build());
 		}
 		for (VariantEntry variant : variants) {
-			text.append("#EXT-X-STREAM-INF:BANDWIDTH=").append(variant.bandwidth())
-					.append(",RESOLUTION=").append(variant.width()).append('x').append(variant.height());
+			Variant.Builder entry = Variant.builder()
+					.bandwidth(variant.bandwidth())
+					.resolution(Resolution.of(variant.width(), variant.height()))
+					.uri(variant.uri());
 			if (variant.codecs() != null) {
-				text.append(",CODECS=\"").append(variant.codecs()).append('"');
+				entry.codecs(List.of(variant.codecs().split(",")));
 			}
 			if (subtitles != null) {
-				text.append(",SUBTITLES=\"subs\"");
+				entry.subtitles("subs");
 			}
-			text.append('\n').append(variant.uri()).append('\n');
+			playlist.addVariants(entry.build());
 		}
-		return text.toString();
+		return MediaPlaylist.trimTrailingBlankLines(new MultivariantPlaylistParser().writePlaylistAsString(playlist.build()));
 	}
 }
