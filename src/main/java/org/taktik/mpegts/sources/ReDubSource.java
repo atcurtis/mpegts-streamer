@@ -58,8 +58,8 @@ import org.taktik.mpegts.StreamTypes;
  * free one. Each video packet goes by the video's tables as of itself. A programme PCR carried on a
  * removed video audio PID is kept, on packets with an adaptation field only.
  *
- * <p>Leave the Streamer's audio trimming at splices off with this source: ReDubSource sends audio
- * ahead of its play time, and the trimmer would cut it at every video jump.
+ * <p>Don't use with {@code Streamer.setTrimAudioAtSplices(true)}: the trimmer would cut the redubbed
+ * audio at every video jump.
  *
  * <p>Not thread-safe.
  */
