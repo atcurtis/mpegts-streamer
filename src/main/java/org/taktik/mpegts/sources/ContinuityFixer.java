@@ -2,6 +2,7 @@ package org.taktik.mpegts.sources;
 
 import java.util.Arrays;
 
+import org.taktik.mpegts.IntArrays;
 import org.taktik.mpegts.MTSPacket;
 
 
@@ -20,10 +21,10 @@ public class ContinuityFixer {
 	// Each is indexed by PID; NONE marks a PID not seen.
 	private static final int PID_COUNT = 0x2000;
 	private static final int NONE = -1;
-	private final int[] lastCountersOfCurrentSource = newPidTable();
-	private final int[] lastCountersOfPreviousSource = newPidTable();
+	private final int[] lastCountersOfCurrentSource = IntArrays.filled(PID_COUNT, NONE);
+	private final int[] lastCountersOfPreviousSource = IntArrays.filled(PID_COUNT, NONE);
 	/** The amount added to each PID's counters in the current source; NONE until its first packet. */
-	private final int[] continuityFixes = newPidTable();
+	private final int[] continuityFixes = IntArrays.filled(PID_COUNT, NONE);
 	private boolean firstSource = true;
 
 	/**
@@ -63,11 +64,5 @@ public class ContinuityFixer {
 			tsPacket.setContinuityCounter(Math.floorMod(tsPacket.getContinuityCounter() + fix, 16));
 		}
 		lastCountersOfCurrentSource[pid] = tsPacket.getContinuityCounter();
-	}
-
-	private static int[] newPidTable() {
-		int[] table = new int[PID_COUNT];
-		Arrays.fill(table, NONE);
-		return table;
 	}
 }

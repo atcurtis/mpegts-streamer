@@ -22,6 +22,7 @@ import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.taktik.mpegts.IntArrays;
 import org.taktik.mpegts.MTSPacket;
 import org.taktik.mpegts.PATSection;
 import org.taktik.mpegts.PMTSection;
@@ -79,7 +80,7 @@ public final class HLSSink implements MTSSink {
 	private List<VariantSegmenter> segmenters;
 	/** PMT PID to variant index, from the latest PAT. */
 	/** Indexed by PID: the variant whose PMT is on that PID in the latest PAT, or -1. */
-	private final int[] variantByPmtPid = new int[0x2000];
+	private final int[] variantByPmtPid = IntArrays.filled(0x2000, -1);
 	private final Map<Integer, PmtAssembly> assemblies = new HashMap<>();
 	/** Indices of the variants whose program the latest PAT lists. */
 	private final BitSet present = new BitSet();
@@ -90,7 +91,6 @@ public final class HLSSink implements MTSSink {
 	private boolean closed;
 
 	private HLSSink(Builder b) {
-		Arrays.fill(variantByPmtPid, -1);
 		this.dir = b.outputDir;
 		this.segmentTicks = ticks(b.segmentDuration);
 		this.maxSegmentTicks = ticks(b.maxSegmentDuration);
