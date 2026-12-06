@@ -5,19 +5,22 @@ import org.bytedeco.ffmpeg.avformat.*;
 import org.jcodec.common.io.IOUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.taktik.mpegts.MTSMarkerPacket;
 import org.taktik.mpegts.MTSPacket;
 
-import java.io.IOException;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
+import java.io.*;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.IntStream;
 
 import org.bytedeco.javacpp.BytePointer;
@@ -38,31 +41,49 @@ public class FFmpegHLSSink implements MTSSink {
     private static final Logger LOG = LoggerFactory.getLogger(FFmpegHLSSink.class);
 
     private final Thread workerThread;
-    private final PipedOutputStream pos;
-    private final PipedOutputStream vtt;
+    private final BlockingQueue<MTSPacket> packetQueue;
+    private final PrintWriter vtt;
     private final Runnable start;
+    private final boolean realTimePacing;
 
     private FFmpegHLSSink(Thread workerThread,
-                          PipedInputStream pis, PipedInputStream vtt,
-                          Runnable start) throws IOException {
+                          BlockingQueue<MTSPacket> packetQueue, PipedInputStream vtt,
+                          Runnable start, boolean realTimePacing) throws IOException {
         this.workerThread = workerThread;
-        this.pos = new PipedOutputStream(pis);
-        this.vtt = new PipedOutputStream(vtt);
+        this.packetQueue = packetQueue;
+        this.vtt = new PrintWriter(new PipedOutputStream(vtt), true, StandardCharsets.UTF_8);
         this.start = RunOnce.of(start);
+        this.realTimePacing = realTimePacing;
+        this.vtt.println("WEBVTT\n");
+    }
+
+    public void writeWebVTT(VTTCue cue) {
+        this.vtt.println(cue);
+    }
+
+    @Override
+    public boolean hasRealTimePacing() {
+        return realTimePacing;
+    }
+
+    @Override
+    public boolean canHandleMTSMarkerPackets() {
+        return realTimePacing;
     }
 
     @Override
     public void send(MTSPacket packet) throws Exception {
-        ByteBuffer buffer = packet.getBuffer();
-        Preconditions.checkArgument(buffer.hasArray());
+        //ByteBuffer buffer = packet.getBuffer();
+        //Preconditions.checkArgument(buffer.hasArray());
         start.run();
-        pos.write(buffer.array(), buffer.arrayOffset(), buffer.limit());
+        packetQueue.put(packet);
+        //pos.write(buffer.array(), buffer.arrayOffset(), buffer.limit());
     }
 
     @Override
     public void close() throws Exception {
         try {
-            pos.close();
+            //pos.close();
             vtt.close();
         } finally {
             workerThread.join();
@@ -98,7 +119,7 @@ public class FFmpegHLSSink implements MTSSink {
         private String segmentFormat;
         private int hlsListSize;
         private int hlsSize;
-
+        private boolean realTimePacing;
 
         protected FFmpegHLSSinkBuilder() {
             this /* defaults */
@@ -157,8 +178,13 @@ public class FFmpegHLSSink implements MTSSink {
             return this;
         }
 
+        public FFmpegHLSSinkBuilder realTimePacing(boolean realTimePacing) {
+            this.realTimePacing = realTimePacing;
+            return this;
+        }
+
         public FFmpegHLSSink build() throws IOException {
-            PipedInputStream pis = new PipedInputStream(pipeSize);
+            BlockingQueue<MTSPacket> packetQueue = new SynchronousQueue<>();
             PipedInputStream vtt = new PipedInputStream(4096);
 
             Files.createDirectories(Paths.get(outputDir));
@@ -174,36 +200,52 @@ public class FFmpegHLSSink implements MTSSink {
                         }
                     })
                     .priority(Thread.MAX_PRIORITY)
-                    .unstarted(new Worker(this, pis, vtt, startupComplete));
+                    .unstarted(new Worker(this, packetQueue, vtt, realTimePacing, startupComplete));
 
-            return new FFmpegHLSSink(thd, pis, vtt, () -> {
+            return new FFmpegHLSSink(thd, packetQueue, vtt, () -> {
                 thd.start();
                 startupComplete.join();
-            });
+            }, realTimePacing);
         }
     }
 
     private static class Worker implements Runnable {
         private final String outputDir;
-        private final PipedInputStream pis;
+        private final BlockingQueue<MTSPacket> packetQueue;
         private final PipedInputStream vtt;
+        private final boolean realTimePacing;
         private final CompletableFuture<Void> startupComplete;
         private final String playlistFormat;
         private final String masterPlaylistFormat;
         private final String segmentFormat;
         private final int hlsListSize;
         private final int hlsSize;
-        private final Read_packet_Pointer_BytePointer_int readCallbackVideo;
-        private final Read_packet_Pointer_BytePointer_int readCallbackSubs;
         private int rc;
+        private boolean changeStream;
 
         @SuppressWarnings("FieldCanBeLocal")
         private BytePointer nativeVideoIoBuffer;
         @SuppressWarnings("FieldCanBeLocal")
         private BytePointer nativeSubsIoBuffer;
 
+        int ioBufferSize = 32768;
+
+        private int[] streamMap;
+        private AVIOContext avioVideoContext;
+        private AVFormatContext ifmt_ctx;
+        private AVFormatContext sfmt_ctx;
+        private AVFormatContext ofmt_ctx;
+        private long startTimeMillis;
+        private long firstPacketPts = avutil.AV_NOPTS_VALUE;
+        private org.bytedeco.ffmpeg.avutil.AVRational referenceTimebase;
+
+        private long currentLoopDurationOffsetMillis;
+        private long lastKnownMaxPacketDurationMillis;
+
+
         private Worker(FFmpegHLSSinkBuilder builder,
-                       PipedInputStream pis, PipedInputStream vtt,
+                       BlockingQueue<MTSPacket> packetQueue, PipedInputStream vtt,
+                       boolean realTimePacing,
                        CompletableFuture<Void> startupComplete) {
             this.outputDir = builder.outputDir;
             this.playlistFormat = builder.playlistFormat;
@@ -211,11 +253,10 @@ public class FFmpegHLSSink implements MTSSink {
             this.segmentFormat = builder.segmentFormat;
             this.hlsListSize = builder.hlsListSize;
             this.hlsSize = builder.hlsSize;
-            this.pis = pis;
+            this.packetQueue = packetQueue;
             this.vtt = vtt;
+            this.realTimePacing = realTimePacing;
             this.startupComplete = startupComplete;
-            this.readCallbackVideo = newReaderVideo();
-            this.readCallbackSubs = newReaderSubs();
         }
 
         private Read_packet_Pointer_BytePointer_int newReaderVideo() {
@@ -223,16 +264,22 @@ public class FFmpegHLSSink implements MTSSink {
                 @Override
                 public int call(Pointer opaque, BytePointer buf, int bufSize) {
                     try {
-                        byte[] transferBuffer = new byte[bufSize];
-                        int bytesRead = pis.read(transferBuffer, 0, bufSize);
-
-                        if (bytesRead < 0) {
-                            return avutil.AVERROR_EOF; // Explicit end-of-file token definition
+                        if (changeStream) {
+                            return avutil.AVERROR_EOF;
                         }
-
-                        // Commit Java runtime byte arrays straight back onto the C memory block
-                        buf.put(transferBuffer, 0, bytesRead);
-                        return bytesRead;
+                        for (;;) {
+                            MTSPacket packet = packetQueue.take();
+                            if (packet instanceof MTSMarkerPacket) {
+                                changeStream = MTSPacket.isEndOfSource(packet);
+                                return avutil.AVERROR_EOF; // Explicit end-of-file token
+                            } else {
+                                ByteBuffer buffer = packet.getBuffer();
+                                if (buffer.hasArray()) {
+                                    buf.put(buffer.array(), buffer.arrayOffset() + buffer.position(), buffer.remaining());
+                                    return buffer.remaining();
+                                }
+                            }
+                        }
                     } catch (Exception e) {
                         LOG.error("[IO-ERROR] newReaderVideo", e);
                         return -1;
@@ -247,8 +294,8 @@ public class FFmpegHLSSink implements MTSSink {
                 public int call(Pointer opaque, BytePointer buf, int bufSize) {
                     try {
                         byte[] transferBuffer = new byte[bufSize];
-                        int readSize = Math.min(bufSize, pis.available());
-                        int bytesRead = pis.read(transferBuffer, 0, readSize);
+                        int readSize = Math.min(bufSize, vtt.available());
+                        int bytesRead = vtt.read(transferBuffer, 0, readSize);
 
                         if (bytesRead < 0) {
                             return avutil.AVERROR_EOF; // Explicit end-of-file token definition
@@ -274,8 +321,8 @@ public class FFmpegHLSSink implements MTSSink {
             LogCallbackToSlf4j.set();
 
             // --- 1. ALLOCATE AND BIND CUSTOM NATIVE IO CONTEXT ---
-            AVFormatContext ifmt_ctx = avformat.avformat_alloc_context();
-            AVFormatContext sfmt_ctx = avformat.avformat_alloc_context();
+            ifmt_ctx = avformat.avformat_alloc_context();
+            sfmt_ctx = avformat.avformat_alloc_context();
             if (ifmt_ctx.isNull() /*|| sfmt_ctx.isNull()*/) {
                 throw new RuntimeException("Could not allocate base context layout structure.");
             }
@@ -283,19 +330,19 @@ public class FFmpegHLSSink implements MTSSink {
             //ifmt_ctx.flags(ifmt_ctx.flags() + avformat.AVFMT_)
 
             // Allocate a dedicated 32KB working window for native packet processing
-            int ioBufferSize = 32768;
             nativeVideoIoBuffer = new BytePointer(avutil.av_malloc(ioBufferSize));
             nativeSubsIoBuffer = new BytePointer(avutil.av_malloc(ioBufferSize));
+            AVDictionary inputOptions = new AVDictionary();
             try {
                 if (!startupComplete.complete(null)) {
                     throw new RuntimeException("Failed to indicate start");
                 }
 
                 // Instantiate Custom IO descriptor (0 flag indicates read-only input mode context)
-                AVIOContext avioVideoContext = avformat.avio_alloc_context(
-                        nativeVideoIoBuffer, ioBufferSize, 0, null, readCallbackVideo, null, null);
+                avioVideoContext = avformat.avio_alloc_context(
+                        nativeVideoIoBuffer, ioBufferSize, 0, null, newReaderVideo(), null, null);
                 AVIOContext avioSubsContext = avformat.avio_alloc_context(
-                        nativeSubsIoBuffer, ioBufferSize, 0, null, readCallbackSubs, null, null);
+                        nativeSubsIoBuffer, ioBufferSize, 0, null, newReaderSubs(), null, null);
                 if (avioVideoContext.isNull() /*|| avioSubsContext.isNull()*/) {
                     throw new RuntimeException("Failed allocating structural AVIO context overlay.");
                 }
@@ -305,7 +352,6 @@ public class FFmpegHLSSink implements MTSSink {
                 sfmt_ctx.pb(avioSubsContext);
 
                 // --- 2. OPEN THE UNIFIED CONTEXT ---
-                AVDictionary inputOptions = new AVDictionary();
                 //avutil.av_dict_set(inputOptions, "probesize", "15000000", 0);
                 //avutil.av_dict_set(inputOptions, "probesize", "2000000", 0);
                 //avutil.av_dict_set(inputOptions, "analyzeduration", "0", 0);
@@ -313,6 +359,8 @@ public class FFmpegHLSSink implements MTSSink {
 
                 // By passing an empty filename string (""), FFmpeg falls back to checking context.pb handles
                 if ((rc = avformat.avformat_open_input(ifmt_ctx, "", null, inputOptions)) < 0) {
+                    avutil.av_dict_free(inputOptions);
+                    LOG.error("Could not bind demuxer tracking links over InputStream. rc={}", rc);
                     throw new RuntimeException("Could not bind demuxer tracking links over InputStream.");
                 }
                 avutil.av_dict_free(inputOptions);
@@ -320,14 +368,17 @@ public class FFmpegHLSSink implements MTSSink {
                 AVInputFormat vttInputFormat = avformat.av_find_input_format("webvtt");
 
                 if ((rc = avformat.avformat_open_input(sfmt_ctx, "", vttInputFormat, null)) < 0) {
+                    LOG.error("Could not bind VTT tracking links over InputStream. rc={}", rc);
                     throw new RuntimeException("Could not bind VTT tracking links over InputStream.");
                 }
 
-                if (avformat.avformat_find_stream_info(ifmt_ctx, (AVDictionary) null) < 0) {
+                if ((rc = avformat.avformat_find_stream_info(ifmt_ctx, (AVDictionary) null)) < 0) {
+                    LOG.error("Failed parsing channel configurations over custom pipeline stream. rc={}", rc);
                     throw new RuntimeException("Failed parsing channel configurations over custom pipeline stream.");
                 }
 
-                if (avformat.avformat_find_stream_info(sfmt_ctx, (AVDictionary) null) < 0) {
+                if ((rc = avformat.avformat_find_stream_info(sfmt_ctx, (AVDictionary) null)) < 0) {
+                    LOG.error("Failed parsing channel configurations over custom pipeline stream. rc={}", rc);
                     throw new RuntimeException("Failed parsing channel configurations over custom pipeline stream.");
                 }
 
@@ -361,7 +412,7 @@ public class FFmpegHLSSink implements MTSSink {
                 });
 
                 // --- 4. OUTPUT PACKAGER INITIALIZATION ---
-                AVFormatContext ofmt_ctx = new AVFormatContext(null);
+                ofmt_ctx = new AVFormatContext(null);
                 avformat.avformat_alloc_output_context2(ofmt_ctx, null, "hls", outputDir + playlistFormat);
                 if (ofmt_ctx.isNull()) {
                     throw new RuntimeException("Failed to allocate master adaptive layout descriptor.");
@@ -375,7 +426,7 @@ public class FFmpegHLSSink implements MTSSink {
                 avformat.avformat_init_output(ofmt_ctx, mainOutputOptions);
 
                 final int numInputStreams = ifmt_ctx.nb_streams();
-                final int[] streamMap = new int[numInputStreams];
+                streamMap = new int[numInputStreams];
                 Arrays.fill(streamMap, -1);
                 LOG.info("[PIPELINE] numInputStreams={}", numInputStreams);
 
@@ -476,6 +527,7 @@ public class FFmpegHLSSink implements MTSSink {
                 //if ((oformat.flags() & avformat.AVFMT_NOFILE) != 0) {
                     org.bytedeco.ffmpeg.avformat.AVIOContext pb = new org.bytedeco.ffmpeg.avformat.AVIOContext(null);
                     if ((rc = avformat.avio_open(pb, outputDir + masterPlaylistFormat, avformat.AVIO_FLAG_WRITE)) < 0) {
+                        LOG.error("Failed to bind output file system node. rc={}", rc);
                         throw new RuntimeException("Failed to bind output file system node.");
                     }
                     LOG.info("[PIPELINE] avio_open rc={}", rc);
@@ -500,34 +552,23 @@ public class FFmpegHLSSink implements MTSSink {
                 AVPacket packet = new AVPacket();
                 LOG.info("[PIPELINE] Ready output to {}{}", outputDir, masterPlaylistFormat);
 
-                long firstPacketPts = avutil.AV_NOPTS_VALUE;
+                startTimeMillis = System.currentTimeMillis();
+                firstPacketPts = avutil.AV_NOPTS_VALUE;
+                referenceTimebase = null;
+
+                currentLoopDurationOffsetMillis = 0;
+                lastKnownMaxPacketDurationMillis = 0;
+
                 while (true) {
-                    int readResult = avformat.av_read_frame(ifmt_ctx, packet);
-                    if (readResult < 0) {
-                        if (readResult == avutil.AVERROR_EOF) {
-                            LOG.info("[PIPELINE] end of payload stream.");
-                        } else {
-                            LOG.info("[PIPELINE] Reading interrupted or connection timed out: {}", readResult);
+                    rc = avformat.av_read_frame(ifmt_ctx, packet);
+                    if (rc < 0) {
+                        if (handleError()) {
+                            continue;
                         }
                         break;
                         // Break execution out safely when input stream drops out
                     }
-                    int outStreamIndex = streamMap[packet.stream_index()];
-                    if (outStreamIndex >= 0) {
-                        AVStream inStream = ifmt_ctx.streams(packet.stream_index());
-                        AVStream outStream = ofmt_ctx.streams(outStreamIndex);
-                        packet.stream_index(outStreamIndex);
-                        if (firstPacketPts == avutil.AV_NOPTS_VALUE && packet.pts() != avutil.AV_NOPTS_VALUE) {
-                            firstPacketPts = packet.pts();
-                        }
-
-                        // Scale packet metrics straight to target container specifications
-                        packet.pts(avutil.av_rescale_q_rnd(packet.pts(), inStream.time_base(), outStream.time_base(), avutil.AV_ROUND_NEAR_INF | avutil.AV_ROUND_PASS_MINMAX));
-                        packet.dts(avutil.av_rescale_q_rnd(packet.dts(), inStream.time_base(), outStream.time_base(), avutil.AV_ROUND_NEAR_INF | avutil.AV_ROUND_PASS_MINMAX));
-                        packet.duration(avutil.av_rescale_q(packet.duration(), inStream.time_base(), outStream.time_base()));
-                        packet.pos(-1);
-                        avformat.av_interleaved_write_frame(ofmt_ctx, packet);
-                    }
+                    handlePacket(packet);
                     avcodec.av_packet_unref(packet);
                 }
                 // --- 7. CLEAN RECOVERY RECYCLING ---
@@ -540,9 +581,112 @@ public class FFmpegHLSSink implements MTSSink {
                 avutil.av_free(nativeVideoIoBuffer);
                 avutil.av_free(nativeSubsIoBuffer);
                 IOUtils.closeQuietly(vtt);
-                IOUtils.closeQuietly(pis);
+                //IOUtils.closeQuietly(pis);
             }
             LOG.info("[PIPELINE] Execution finalized cleanly.");
+        }
+
+        private boolean handleError() {
+            if (rc == avutil.AVERROR_EOF && changeStream) {
+                LOG.info("[PIPELINE] end of payload stream.");
+
+                AVInputFormat inputFormat = ifmt_ctx.iformat();
+                assert inputFormat != null;
+
+                // Close old input parser context safely
+                avformat.avformat_close_input(ifmt_ctx);
+                avioVideoContext.close();
+                //avutil.av_free(nativeVideoIoBuffer);
+
+                // Commit previous loop's duration into the tracking timeline offset
+                currentLoopDurationOffsetMillis += lastKnownMaxPacketDurationMillis;
+                lastKnownMaxPacketDurationMillis = 0;
+
+                // Build a new input stream parser context using the fixed allocation format
+                ifmt_ctx = avformat.avformat_alloc_context();
+                changeStream = false;
+                nativeVideoIoBuffer = new BytePointer(avutil.av_malloc(ioBufferSize));
+                avioVideoContext = avformat.avio_alloc_context(
+                        nativeVideoIoBuffer, ioBufferSize, 0, null, newReaderVideo(), null, null);
+
+                ifmt_ctx.pb(avioVideoContext);
+
+                AVDictionary inputOptions = new AVDictionary();
+                avutil.av_dict_set(inputOptions, "fflags", "+genpts+igndts+nobuffer", 0);
+
+                // By passing an empty filename string (""), FFmpeg falls back to checking context.pb handles
+                if ((rc = avformat.avformat_open_input(ifmt_ctx, "", null, inputOptions)) < 0) {
+                    LOG.error("Could not bind demuxer tracking links over InputStream. rc={}", rc);
+                    avutil.av_dict_free(inputOptions);
+                    return false;
+                }
+                avutil.av_dict_free(inputOptions);
+
+                if ((rc = avformat.avformat_find_stream_info(ifmt_ctx, (AVDictionary) null)) < 0) {
+                    LOG.warn("[CRITICAL] Failed scanning descriptor attributes on rotated file. rc={}", rc);
+                    return true;
+                }
+
+                // Sync pacing timelines with the newly opened file container
+                startTimeMillis = System.currentTimeMillis();
+                firstPacketPts = avutil.AV_NOPTS_VALUE;
+                return true;
+            } else {
+                LOG.info("[PIPELINE] Reading interrupted or connection timed out: rc={}", rc);
+                return false;
+            }
+        }
+
+        private void handlePacket(AVPacket packet) {
+            int outStreamIndex = streamMap[packet.stream_index()];
+            if (outStreamIndex >= 0) {
+                AVStream inStream = ifmt_ctx.streams(packet.stream_index());
+                AVStream outStream = ofmt_ctx.streams(outStreamIndex);
+                packet.stream_index(outStreamIndex);
+
+                if (firstPacketPts == avutil.AV_NOPTS_VALUE && packet.pts() != avutil.AV_NOPTS_VALUE) {
+                    firstPacketPts = packet.pts();
+                    referenceTimebase = inStream.time_base();
+                }
+
+                if (realTimePacing) {
+                    // Real-Time Pacing Controls
+                    if (firstPacketPts != avutil.AV_NOPTS_VALUE && packet.pts() != avutil.AV_NOPTS_VALUE && referenceTimebase != null) {
+                        long packetDeltaPts = packet.pts() - firstPacketPts;
+                        long fileTimeDeltaMillis = avutil.av_rescale_q(packetDeltaPts, referenceTimebase, avutil.av_make_q(1, 1000));
+
+                        if (fileTimeDeltaMillis > lastKnownMaxPacketDurationMillis) {
+                            lastKnownMaxPacketDurationMillis = fileTimeDeltaMillis;
+                        }
+
+                        long deadline = startTimeMillis + fileTimeDeltaMillis;
+                        if (deadline > System.currentTimeMillis()) {
+                            LockSupport.parkUntil(deadline);
+                        }
+                    }
+
+                // Global Timeline Timestamp Stitching
+                    long currentPtsMillis = avutil.av_rescale_q(packet.pts(), inStream.time_base(), avutil.av_make_q(1, 1000));
+                    long currentDtsMillis = avutil.av_rescale_q(packet.dts(), inStream.time_base(), avutil.av_make_q(1, 1000));
+
+                    long stitchedPtsMillis = currentPtsMillis + currentLoopDurationOffsetMillis;
+                    long stitchedDtsMillis = currentDtsMillis + currentLoopDurationOffsetMillis;
+
+                    packet.pts(avutil.av_rescale_q_rnd(stitchedPtsMillis, avutil.av_make_q(1, 1000), outStream.time_base(), avutil.AV_ROUND_NEAR_INF | avutil.AV_ROUND_PASS_MINMAX));
+                    packet.dts(avutil.av_rescale_q_rnd(stitchedDtsMillis, avutil.av_make_q(1, 1000), outStream.time_base(), avutil.AV_ROUND_NEAR_INF | avutil.AV_ROUND_PASS_MINMAX));
+                    packet.duration(avutil.av_rescale_q(packet.duration(), inStream.time_base(), outStream.time_base()));
+                } else {
+                    // Scale packet metrics straight to target container specifications
+                    packet.pts(avutil.av_rescale_q_rnd(packet.pts(), inStream.time_base(), outStream.time_base(), avutil.AV_ROUND_NEAR_INF | avutil.AV_ROUND_PASS_MINMAX));
+                    packet.dts(avutil.av_rescale_q_rnd(packet.dts(), inStream.time_base(), outStream.time_base(), avutil.AV_ROUND_NEAR_INF | avutil.AV_ROUND_PASS_MINMAX));
+                    packet.duration(avutil.av_rescale_q(packet.duration(), inStream.time_base(), outStream.time_base()));
+                }
+
+                packet.pos(-1);
+                avformat.av_interleaved_write_frame(ofmt_ctx, packet);
+            } else {
+                LOG.debug("discarded packet: {}", packet);
+            }
         }
     }
 }

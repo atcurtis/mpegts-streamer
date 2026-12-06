@@ -74,11 +74,13 @@ public class InterruptableMTSSource extends AbstractMTSSource {
             if (intermission == null) {
                 intermission = queue.poll();
                 if (intermission != null && !MTSPacket.isEndOfSource(packet)) {
-                    nextIntermissionPacket = MTSPacket.endOfSource();
+                    nextSourcePacket = packet;
+                    packet = MTSPacket.endOfSource();
+                    nextIntermissionPacket = intermission.nextPacket();
                 }
             }
 
-            if (wantCancel) {
+            if (wantCancel && nextIntermissionPacket == null) {
                 if (intermission != null) {
                     intermission.close();
                     intermission = null;
@@ -87,7 +89,7 @@ public class InterruptableMTSSource extends AbstractMTSSource {
                     isCancelled = true;
                 }
                 if (!MTSPacket.isEndOfSource(packet)) {
-                    nextPacket = MTSPacket.endOfSource();
+                    packet = MTSPacket.endOfSource();
                 }
             }
         }

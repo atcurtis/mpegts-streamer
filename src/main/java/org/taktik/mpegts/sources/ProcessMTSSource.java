@@ -5,7 +5,9 @@ import org.slf4j.LoggerFactory;
 import org.taktik.mpegts.MTSPacket;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.IOException;
+import java.util.List;
 
 public class ProcessMTSSource extends AbstractMTSSource {
 
@@ -21,16 +23,19 @@ public class ProcessMTSSource extends AbstractMTSSource {
         //process.info()
         LOGGER.atInfo().setMessage("Starting process PID={}").addArgument(process.pid()).log();
         source = InputStreamMTSSource.builder().setInputStream(process.getInputStream()).build();
-        Thread.ofVirtual().name("stderr").start(this::stderrHandler);
+        Thread.ofVirtual().name("stderr-"+process.pid()).start(this::stderrHandler);
     }
 
     private void stderrHandler() {
         try (BufferedReader reader = process.errorReader()) {
             String line;
             while ((line = reader.readLine()) != null) {
-                LOGGER.atWarn().setMessage("[{}] {}")
-                        .addArgument(process.pid()).addArgument(line)
-                        .log();
+                line = line.trim();
+                if (!line.isBlank()) {
+                    LOGGER.atWarn().setMessage("[{}] {}")
+                            .addArgument(process.pid()).addArgument(line)
+                            .log();
+                }
             }
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -58,7 +63,30 @@ public class ProcessMTSSource extends AbstractMTSSource {
     public static class ProcessMTSSourceBuilder {
         private final ProcessBuilder builder = new ProcessBuilder();
         private ProcessMTSSourceBuilder() {
+        }
 
+        public ProcessMTSSourceBuilder command(String... command) {
+            builder.command(command);
+            return this;
+        }
+
+        public ProcessMTSSourceBuilder command(List<String> command) {
+            builder.command(command);
+            return this;
+        }
+
+        public ProcessMTSSourceBuilder environment(String key, String value) {
+            builder.environment().put(key, value);
+            return this;
+        }
+
+        public ProcessMTSSourceBuilder directory(File dir) {
+            builder.directory(dir);
+            return this;
+        }
+
+        public ProcessMTSSource build() throws IOException {
+            return new ProcessMTSSource(builder);
         }
     }
 }

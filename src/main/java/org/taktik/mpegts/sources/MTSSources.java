@@ -59,6 +59,13 @@ public class MTSSources {
 				.build();
 	}
 
+	public static ResettableMTSSource from(URI uri, int bufferSize) throws IOException {
+		return URIMTSSource.builder()
+				.setURI(uri)
+				.setBufferSize(bufferSize)
+				.build();
+	}
+
 	public static MTSSource loop(ResettableMTSSource source) {
 		return LoopingMTSSource.builder()
 				.setSource(source)
@@ -76,4 +83,7 @@ public class MTSSources {
 		return ProgMTSSource.builder();
 	}
 
+	public static MTSSource nullSource() {
+		return NullMTSSource.INSTANCE;
+	}
 }

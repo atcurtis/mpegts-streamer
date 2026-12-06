@@ -5,11 +5,14 @@ import com.google.common.collect.Lists;
 import com.google.common.io.ByteSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.taktik.mpegts.ContinuityFixer;
 import org.taktik.mpegts.EndOfSource;
+import org.taktik.mpegts.MTSMarkerPacket;
 import org.taktik.mpegts.MTSPacket;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -22,10 +25,12 @@ public class ProgMTSSource extends AbstractMTSSource {
     private int programIndex;
     private MTSSource source;
     private MTSPacket prevPacket;
+    private final ContinuityFixer continuityFixer;
 
-    private ProgMTSSource(Collection<Entry> program) {
+    private ProgMTSSource(Collection<Entry> program, ContinuityFixer continuityFixer) {
         Preconditions.checkArgument(!program.isEmpty(), "Multisource must at least contain one source");
         this.program = Lists.newArrayList(program);
+        this.continuityFixer = continuityFixer;
     }
 
     @Override
@@ -41,6 +46,19 @@ public class ProgMTSSource extends AbstractMTSSource {
             }
             MTSPacket tsPacket = source.nextPacket();
             if (tsPacket != null) {
+                if (continuityFixer != null) {
+                    if (tsPacket instanceof EndOfSource) {
+                        if (prevPacket instanceof EndOfSource) {
+                            continue;
+                        }
+                        prevPacket = tsPacket;
+                        continuityFixer.nextSource();
+                        continue;
+                    }
+                    if (!(tsPacket instanceof MTSMarkerPacket)) {
+                        continuityFixer.fixContinuity(tsPacket);
+                    }
+                }
                 prevPacket = tsPacket;
                 return tsPacket;
             } else {
@@ -99,6 +117,7 @@ public class ProgMTSSource extends AbstractMTSSource {
     public static class ProgMTSSourceBuilder {
         private final ArrayList<Entry> entries = new ArrayList<>();
         private String nextMark = null;
+        private ContinuityFixer continuityFixer;
 
         private ProgMTSSourceBuilder() {
         }
@@ -113,6 +132,10 @@ public class ProgMTSSource extends AbstractMTSSource {
 
         public ProgMTSSourceBuilder addSource(File file) throws IOException {
             return addSource(file.getAbsolutePath(), MTSSources.from(file));
+        }
+
+        public ProgMTSSourceBuilder addSource(URI uri) throws IOException {
+            return addSource(uri.toString(), MTSSources.from(uri));
         }
 
         public ProgMTSSourceBuilder addSource(String name, ByteSource source) throws IOException {
@@ -164,8 +187,21 @@ public class ProgMTSSource extends AbstractMTSSource {
             return jumpIf(mark, test);
         }
 
+        public ProgMTSSourceBuilder thenRun(Runnable task) {
+            return addSource("null", MTSSources.nullSource())
+                    .loopIf(null, _ -> {
+                task.run();
+                return false;
+            });
+        }
+
         public ProgMTSSourceBuilder buffer(int bufferSize) {
             entries.getLast().buffer = bufferSize;
+            return this;
+        }
+
+        public ProgMTSSourceBuilder continuityFixer(ContinuityFixer continuityFixer) {
+            this.continuityFixer = continuityFixer;
             return this;
         }
 
@@ -177,7 +213,7 @@ public class ProgMTSSource extends AbstractMTSSource {
             }
 
             try {
-                return new ProgMTSSource(entries);
+                return new ProgMTSSource(entries, continuityFixer);
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }

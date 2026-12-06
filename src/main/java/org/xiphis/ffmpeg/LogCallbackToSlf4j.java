@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.regex.Pattern;
 
 public class LogCallbackToSlf4j extends FFmpegLogCallback {
     private static final Logger LOG = LoggerFactory.getLogger(LogCallbackToSlf4j.class);
@@ -55,8 +56,12 @@ public class LogCallbackToSlf4j extends FFmpegLogCallback {
         logEvent(log, loggerLevel, text);
     }
 
+    private Pattern suppress = Pattern.compile("^(Opening |Application provided)");
+
     protected void logEvent(Logger log, Level level, String text) {
-        log.atLevel(level).log(text);
+        if (!suppress.matcher(text).find()) {
+            log.atLevel(level).log(text);
+        }
         listeners.forEach(eventListener -> eventListener.logEvent(log, level, text));
     }
 

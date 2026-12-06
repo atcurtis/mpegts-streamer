@@ -129,6 +129,13 @@ public class Streamer {
 			}
 			if (packet instanceof EndOfStream) {
 				log.info("EndOfStream");
+				if (sink.canHandleMTSMarkerPackets()) {
+                    try {
+                        sink.send(packet);
+                    } catch (Exception e) {
+						log.error("Error", e);
+                    }
+                }
 				break;
 			}
 			if (packet instanceof EndOfSource) {
@@ -136,6 +143,13 @@ public class Streamer {
 				if (!isNextSource) {
 					continuityFixer.nextSource();
 					isNextSource = true;
+					if (sink.canHandleMTSMarkerPackets()) {
+						try {
+							sink.send(packet);
+						} catch (Exception e) {
+							log.error("Error", e);
+						}
+					}
 				}
 				continue;
 			}
@@ -187,71 +201,73 @@ public class Streamer {
 				}
 			}
 
-			// Check for PCR
-			if (packet.getAdaptationField() != null) {
-				if (packet.getAdaptationField().getPcr() != null) {
-					if (packet.getPid() == getPCRPid()) {
-						if (!packet.getAdaptationField().isDiscontinuityIndicator()) {
-							// Get PCR and current nano time
-							long pcrValue = packet.getAdaptationField().getPcr().getValue();
-							long pcrTime = System.nanoTime();
-							pcrCount++;
+			if (!sink.hasRealTimePacing()) {
+				// Check for PCR
+				if (packet.getAdaptationField() != null) {
+					if (packet.getAdaptationField().getPcr() != null) {
+						if (packet.getPid() == getPCRPid()) {
+							if (!packet.getAdaptationField().isDiscontinuityIndicator()) {
+								// Get PCR and current nano time
+								long pcrValue = packet.getAdaptationField().getPcr().getValue();
+								long pcrTime = System.nanoTime();
+								pcrCount++;
 
-							// Compute sleepNanosOrig
-							Long sleepNanosOrig = null;
-							if (firstPcrValue == null || firstPcrTime == null) {
-								firstPcrValue = pcrValue;
-								firstPcrTime = pcrTime;
-								//firstPcrPacketCount = pcrPidPacketCount;
-							} else if (pcrValue > firstPcrValue) {
-								sleepNanosOrig = ((pcrValue - firstPcrValue) / 27 * 1000) - (pcrTime - firstPcrTime);
-							}
-
-							// Compute sleepNanosPrevious
-							Long sleepNanosPrevious = null;
-							if (lastPcrValue != null && lastPcrTime != null) {
-								if (pcrValue <= lastPcrValue) {
-									System.err.println("PCR discontinuity ! "  + packet.getPid());
-									resetState = true;
-								} else {
-									sleepNanosPrevious = ((pcrValue - lastPcrValue) / 27 * 1000) - (pcrTime - lastPcrTime);
+								// Compute sleepNanosOrig
+								Long sleepNanosOrig = null;
+								if (firstPcrValue == null || firstPcrTime == null) {
+									firstPcrValue = pcrValue;
+									firstPcrTime = pcrTime;
+									//firstPcrPacketCount = pcrPidPacketCount;
+								} else if (pcrValue > firstPcrValue) {
+									sleepNanosOrig = ((pcrValue - firstPcrValue) / 27 * 1000) - (pcrTime - firstPcrTime);
 								}
-							}
-							log.atDebug().log("pcrValue={}, lastPcrValue={}, sleepNanosPrevious={}, sleepNanosOrig={}",
-									pcrValue, lastPcrValue, sleepNanosPrevious, sleepNanosOrig);
 
-							// Set sleep time based on PCR if possible
-							if (sleepNanosPrevious != null) {
-								// Safety : We should never have to wait more than 100ms
-								if (sleepNanosPrevious > 100000000) {
-									log.warn("PCR sleep ignored, too high !");
-									resetState = true;
-								} else {
-									sleepNanos = sleepNanosPrevious;
+								// Compute sleepNanosPrevious
+								Long sleepNanosPrevious = null;
+								if (lastPcrValue != null && lastPcrTime != null) {
+									if (pcrValue <= lastPcrValue) {
+										System.err.println("PCR discontinuity ! " + packet.getPid());
+										resetState = true;
+									} else {
+										sleepNanosPrevious = ((pcrValue - lastPcrValue) / 27 * 1000) - (pcrTime - lastPcrTime);
+									}
+								}
+								log.atDebug().log("pcrValue={}, lastPcrValue={}, sleepNanosPrevious={}, sleepNanosOrig={}",
+										pcrValue, lastPcrValue, sleepNanosPrevious, sleepNanosOrig);
+
+								// Set sleep time based on PCR if possible
+								if (sleepNanosPrevious != null) {
+									// Safety : We should never have to wait more than 100ms
+									if (sleepNanosPrevious > 100000000) {
+										log.warn("PCR sleep ignored, too high !");
+										resetState = true;
+									} else {
+										sleepNanos = sleepNanosPrevious;
 //										averageSleep = sleepNanosPrevious / (pcrPidPacketCount - lastPcrPacketCount - 1);
+									}
 								}
-							}
 
-							// Set lastPcrValue/lastPcrTime
-							lastPcrValue = pcrValue;
-							lastPcrTime = pcrTime + sleepNanos;
-							//lastPcrPacketCount = pcrPidPacketCount;
+								// Set lastPcrValue/lastPcrTime
+								lastPcrValue = pcrValue;
+								lastPcrTime = pcrTime + sleepNanos;
+								//lastPcrPacketCount = pcrPidPacketCount;
+							} else {
+								log.warn("Skipped PCR - Discontinuity indicator");
+							}
 						} else {
-							log.warn("Skipped PCR - Discontinuity indicator");
+							log.debug("Skipped PCR - PID does not match");
 						}
-					} else {
-						log.debug("Skipped PCR - PID does not match");
 					}
 				}
-			}
 
-			// Sleep if needed
-			if (sleepNanos > 0) {
-				long millis = sleepNanos / 1000000;
-				int nanos = Math.toIntExact(sleepNanos % 1000000);
-				log.trace("Sleeping {} millis, {} nanos", millis, nanos);
-                //noinspection BusyWait
-                Thread.sleep(millis, nanos);
+				// Sleep if needed
+				if (sleepNanos > 0) {
+					long millis = sleepNanos / 1000000;
+					int nanos = Math.toIntExact(sleepNanos % 1000000);
+					log.trace("Sleeping {} millis, {} nanos", millis, nanos);
+					//noinspection BusyWait
+					Thread.sleep(millis, nanos);
+				}
 			}
 
 			// Stream packet
