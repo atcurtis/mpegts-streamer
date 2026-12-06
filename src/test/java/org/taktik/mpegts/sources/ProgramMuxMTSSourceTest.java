@@ -152,7 +152,7 @@ public class ProgramMuxMTSSourceTest {
 		}
 	}
 
-	private static Map<Integer, List<SectionAssembler.Section>> sections(List<MTSPacket> output, Set<Integer> pids) {
+	static Map<Integer, List<SectionAssembler.Section>> sections(List<MTSPacket> output, Set<Integer> pids) {
 		SectionAssembler assembler = new SectionAssembler();
 		Map<Integer, List<SectionAssembler.Section>> found = new LinkedHashMap<>();
 		for (MTSPacket p : output) {
@@ -199,6 +199,33 @@ public class ProgramMuxMTSSourceTest {
 						Arrays.stream(pmt.getStreams()).map(PMTSection.PMTStream::getPid).toList());
 			}
 		}
+	}
+
+	@Test
+	public void firstProgramNumberNumbersThePatAndPmts() throws Exception {
+		List<MTSPacket> output = drain(ProgramMuxMTSSource.builder().firstProgramNumber(101)
+				.addSource(f()).addSource(t()).build());
+		for (SectionAssembler.Section s : sections(output, Set.of(0)).get(0)) {
+			PATSection pat = PATSection.parsePAT(s.data().duplicate());
+			assertEquals(101, pat.getPrograms()[0].getProgramNumber());
+			assertEquals(0x1000, pat.getPrograms()[0].getPmtPid());
+			assertEquals(102, pat.getPrograms()[1].getProgramNumber());
+			assertEquals(0x1001, pat.getPrograms()[1].getPmtPid());
+		}
+		Map<Integer, List<SectionAssembler.Section>> pmts = sections(output, Set.of(0x1000, 0x1001));
+		for (int i = 0; i < 2; i++) {
+			assertFalse(pmts.get(0x1000 + i).isEmpty());
+			for (SectionAssembler.Section s : pmts.get(0x1000 + i)) {
+				assertEquals(101 + i, PMTSection.parse(s.data().duplicate()).getProgramNumber());
+			}
+		}
+	}
+
+	@Test
+	public void firstProgramNumberMustLeaveRoomForEveryInput() {
+		assertThrows(IllegalArgumentException.class, () -> ProgramMuxMTSSource.builder().firstProgramNumber(0));
+		assertThrows(IllegalArgumentException.class,
+				() -> ProgramMuxMTSSource.builder().firstProgramNumber(0xffff).addSource(f()).addSource(t()).build());
 	}
 
 	@Test

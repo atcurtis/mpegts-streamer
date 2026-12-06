@@ -23,7 +23,8 @@ import org.taktik.mpegts.SectionAssembler;
 /**
  * Combines N single-programme sources into one multi-programme stream.
  *
- * <p>Input <i>i</i> (from 0) becomes programme <i>i</i>+1, with its PMT on PID {@code 0x1000 + i}
+ * <p>Input <i>i</i> (from 0) becomes programme <i>first</i>+<i>i</i> ({@code first} is 1 unless
+ * {@link Builder#firstProgramNumber(int)} says otherwise), with its PMT on PID {@code 0x1000 + i}
  * and its elementary streams on {@code 0x100 + 0x20·i + j}, <i>j</i> counting its PIDs in the order
  * its PMTs first list them (the PCR PID last, if it is not a stream's). The mapping never changes.
  * Elementary-stream packets keep every byte but their PID, and the source-start flag; a flag on a
@@ -50,8 +51,11 @@ public class ProgramMuxMTSSource implements MTSSource {
 	private static final int TRANSPORT_STREAM_ID = 1;
 	/** 100 ms in 27 MHz ticks. */
 	private static final long PAT_INTERVAL = 2_700_000;
+	/** The highest programme number; 0 is the network PID's. */
+	private static final int MAX_PROGRAM_NUMBER = 0xffff;
 
 	private final List<MTSSource> sources;
+	private final int firstProgramNumber;
 	private final ArrayDeque<MTSPacket> queue = new ArrayDeque<>();
 	private List<Input> inputs;
 	private int patContinuity;
@@ -59,15 +63,16 @@ public class ProgramMuxMTSSource implements MTSSource {
 	private long outputTime;
 	private long lastPatTime;
 
-	private ProgramMuxMTSSource(List<MTSSource> sources) {
+	private ProgramMuxMTSSource(List<MTSSource> sources, int firstProgramNumber) {
 		this.sources = List.copyOf(sources);
+		this.firstProgramNumber = firstProgramNumber;
 		start();
 	}
 
 	private void start() {
 		inputs = new ArrayList<>();
 		for (int i = 0; i < sources.size(); i++) {
-			inputs.add(new Input(i, sources.get(i)));
+			inputs.add(new Input(i, firstProgramNumber + i, sources.get(i)));
 		}
 		queue.clear();
 		patContinuity = 0;
@@ -163,7 +168,7 @@ public class ProgramMuxMTSSource implements MTSSource {
 	private void queuePat() {
 		Map<Integer, Integer> programs = new LinkedHashMap<>();
 		for (int i = 0; i < sources.size(); i++) {
-			programs.put(i + 1, FIRST_PMT_PID + i);
+			programs.put(firstProgramNumber + i, FIRST_PMT_PID + i);
 		}
 		for (byte[] b : PsiPackets.packets(0, PsiPackets.patSection(TRANSPORT_STREAM_ID, 0, programs), patContinuity)) {
 			queue.add(new MTSPacket(ByteBuffer.wrap(b)));
@@ -209,6 +214,7 @@ public class ProgramMuxMTSSource implements MTSSource {
 
 	private static final class Input {
 		final int index;
+		final int programNumber;
 		final MTSSource source;
 		final SectionAssembler sections = new SectionAssembler();
 		final Map<Integer, Integer> pidMap = new HashMap<>();
@@ -224,8 +230,9 @@ public class ProgramMuxMTSSource implements MTSSource {
 		/** A packet that started a new source was dropped or replaced: the next one sent out is marked. */
 		boolean pendingSourceStart;
 
-		Input(int index, MTSSource source) {
+		Input(int index, int programNumber, MTSSource source) {
 			this.index = index;
+			this.programNumber = programNumber;
 			this.source = source;
 		}
 
@@ -289,7 +296,7 @@ public class ProgramMuxMTSSource implements MTSSource {
 				streams.add(new PMTSection.PMTStream(stream.getStreamTypeTag(), map(stream.getPid()), stream.getDescriptors()));
 			}
 			int pcrPid = pmt.getPcrPid() == NO_PCR_PID ? NO_PCR_PID : map(pmt.getPcrPid());
-			rewrittenPmt = PsiPackets.pmtSection(index + 1, pmt.getVersionNumber(), pcrPid,
+			rewrittenPmt = PsiPackets.pmtSection(programNumber, pmt.getVersionNumber(), pcrPid,
 					pmt.getProgramDescriptors(), streams);
 			lastPmt = bytes;
 			pmtSeen = true;
@@ -314,11 +321,20 @@ public class ProgramMuxMTSSource implements MTSSource {
 
 	public static final class Builder {
 		private final List<MTSSource> sources = new ArrayList<>();
+		private int firstProgramNumber = 1;
 
 		private Builder() {
 		}
 
-		/** Adds the next input: the first added becomes programme 1. */
+		/** The first input's programme number, the next input's one more, and so on; default 1. */
+		public Builder firstProgramNumber(int number) {
+			Preconditions.checkArgument(number >= 1 && number <= MAX_PROGRAM_NUMBER,
+					"firstProgramNumber must be from 1 to %s, not %s", MAX_PROGRAM_NUMBER, number);
+			this.firstProgramNumber = number;
+			return this;
+		}
+
+		/** Adds the next input: the first added becomes programme {@link #firstProgramNumber(int)}. */
 		public Builder addSource(MTSSource source) {
 			sources.add(Objects.requireNonNull(source, "source"));
 			return this;
@@ -328,16 +344,18 @@ public class ProgramMuxMTSSource implements MTSSource {
 		public ProgramMuxMTSSource build() {
 			Preconditions.checkArgument(!sources.isEmpty(), "no inputs");
 			Preconditions.checkArgument(sources.size() <= MAX_INPUTS, "at most %s inputs, not %s", MAX_INPUTS, sources.size());
+			Preconditions.checkArgument(firstProgramNumber + sources.size() - 1 <= MAX_PROGRAM_NUMBER,
+					"%s inputs from programme %s run past programme %s", sources.size(), firstProgramNumber, MAX_PROGRAM_NUMBER);
 			if (sources.stream().allMatch(ResettableMTSSource.class::isInstance)) {
-				return new Resettable(sources);
+				return new Resettable(sources, firstProgramNumber);
 			}
-			return new ProgramMuxMTSSource(sources);
+			return new ProgramMuxMTSSource(sources, firstProgramNumber);
 		}
 	}
 
 	private static final class Resettable extends ProgramMuxMTSSource implements ResettableMTSSource {
-		private Resettable(List<MTSSource> sources) {
-			super(sources);
+		private Resettable(List<MTSSource> sources, int firstProgramNumber) {
+			super(sources, firstProgramNumber);
 		}
 
 		/** Resets every input and starts again, with the PAT first. */
