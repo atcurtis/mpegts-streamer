@@ -67,15 +67,27 @@ final class ReDubStreams {
 	 * of <i>f</i>·40 ms with a video PES, PTS = PCR/300 + 0.7 s, and an audio PES with the same PTS.
 	 */
 	static ResettableMTSSource video(int programmes, int frames) {
+		return video(programmes, frames, new int[programmes], 0);
+	}
+
+	/**
+	 * As {@link #video(int, int)}, but programme <i>i</i>'s video starts at frame
+	 * {@code firstFrame[i]} (before it, its PCRs come without a PES), and every video PES has a DTS
+	 * {@code dtsLead90k} before its PTS (none if 0).
+	 */
+	static ResettableMTSSource video(int programmes, int frames, int[] firstFrame, long dtsLead90k) {
 		return new Generated(programmes, frames, (g, f) -> {
 			List<MTSPacket> out = new ArrayList<>();
 			if (f % 25 == 0) {
 				out.add(g.cc(TestPackets.payload(OTHER_PID)));
 			}
 			long pcr = f * FRAME;
+			long pts = pcr / 300 + LEAD;
+			Long dts = dtsLead90k == 0 ? null : pts - dtsLead90k;
 			for (int i = 0; i < programmes; i++) {
-				out.add(g.cc(TestPackets.pcrWithPes(videoPid(i), pcr, pcr / 300 + LEAD, null)));
-				out.add(g.cc(TestPackets.pes(audioPid(i), pcr / 300 + LEAD, null)));
+				out.add(g.cc(f < firstFrame[i] ? TestPackets.pcr(videoPid(i), pcr)
+						: TestPackets.pcrWithPes(videoPid(i), pcr, pts, dts)));
+				out.add(g.cc(TestPackets.pes(audioPid(i), pts, null)));
 			}
 			return out;
 		});
@@ -88,13 +100,23 @@ final class ReDubStreams {
 	 * sent after the first PCR at or past its time. Programme <i>i</i>'s PES have stream_id 0xC0+<i>i</i>.
 	 */
 	static ResettableMTSSource audio(int programmes, int frames, long firstPcr27) {
+		return audio(programmes, frames, firstPcr27, LEAD, 0);
+	}
+
+	/**
+	 * As {@link #audio(int, int, long)}, but the audio PTS lead their PCR by {@code lead90k}, and the
+	 * audio starts {@code startFrame} frames after the first PCR: audio PES <i>k</i> has PTS
+	 * ({@code firstPcr27} + startFrame·40 ms + {@link #audioTime}(k))/300 + lead.
+	 */
+	static ResettableMTSSource audio(int programmes, int frames, long firstPcr27, long lead90k, int startFrame) {
+		long start = startFrame * FRAME;
 		return new Generated(programmes, frames, (g, f) -> {
 			List<MTSPacket> out = new ArrayList<>();
 			long pcr = firstPcr27 + f * FRAME;
 			for (int i = 0; i < programmes; i++) {
 				out.add(g.cc(TestPackets.pcrWithPes(videoPid(i), pcr, pcr / 300 + LEAD, null)));
-				for (int k = g.nextAudio[i]; audioTime(k) <= f * FRAME; k = ++g.nextAudio[i]) {
-					long pts = (firstPcr27 + audioTime(k)) / 300 + LEAD;
+				for (int k = g.nextAudio[i]; start + audioTime(k) <= f * FRAME; k = ++g.nextAudio[i]) {
+					long pts = (firstPcr27 + start + audioTime(k)) / 300 + lead90k;
 					List<MTSPacket> pes = TestPackets.adtsPes(audioPid(i), pts, ADTS_FRAMES, ADTS_FRAME_BYTES);
 					for (int n = 0; n < pes.size(); n++) {
 						MTSPacket p = pes.get(n);

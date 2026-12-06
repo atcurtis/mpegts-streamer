@@ -250,6 +250,55 @@ public class ReDubSourceTest {
 		}
 	}
 
+	private static List<Long> ptsOn(List<MTSPacket> packets, int pid) {
+		return onPid(packets, pid).stream().map(TestPackets::readPts).filter(java.util.Objects::nonNull).toList();
+	}
+
+	/**
+	 * The video's first frame has a DTS 80 ms before its PTS; the audio leads its PCR by 0.5 s, not
+	 * 0.7 s, and starts 5 frames after its first PCR. Its first PES must play at the frame's DTS.
+	 */
+	@Test
+	public void firstAudioPesMapsToTheFirstFramesEarlierTimestamp() throws Exception {
+		long dtsLead = 7_200;
+		long audioLead = 45_000;
+		int audioStart = 5;
+		List<MTSPacket> out = drain(ReDubStreams.video(1, 50, new int[] {0}, dtsLead),
+				ReDubStreams.audio(1, 50, AUDIO_PCR, audioLead, audioStart));
+		Long firstDts = onPid(out, 0x100).stream().map(TestPackets::readDts)
+				.filter(java.util.Objects::nonNull).findFirst().orElseThrow();
+		assertEquals(ReDubStreams.LEAD - dtsLead, firstDts);
+		List<Long> audio = ptsOn(out, audioPids(out, 1).get(0));
+		assertEquals(firstDts, audio.get(0));
+		// Every later PES keeps its spacing: one shift for the whole programme.
+		List<Long> input = ptsOn(drain(ReDubStreams.audio(1, 50, AUDIO_PCR, audioLead, audioStart)), 0x101);
+		long shift = audio.get(0) - input.get(0);
+		for (int k = 0; k < audio.size(); k++) {
+			assertEquals(input.get(k) + shift, audio.get(k), "PES " + k);
+		}
+	}
+
+	/**
+	 * Programme 2's picture starts at frame 0, programme 1's at frame 3; the one audio programme,
+	 * starting 2 frames after its PCR, goes to both. It is aligned once, to the earlier (programme 2's)
+	 * first frame, and both copies share that offset, so each keeps the input's sync with its picture.
+	 */
+	@Test
+	public void oneAudioProgrammeAlignsToTheEarliestFirstFrame() throws Exception {
+		List<MTSPacket> out = drain(ReDubStreams.video(2, 50, new int[] {3, 0}, 0),
+				ReDubStreams.audio(1, 50, AUDIO_PCR, ReDubStreams.LEAD, 2));
+		List<Integer> audio = audioPids(out, 2);
+		long firstVideo0 = ptsOn(out, 0x100).get(0);
+		long firstVideo1 = ptsOn(out, 0x102).get(0);
+		assertEquals(ReDubStreams.LEAD + 3 * 3_600, firstVideo0);
+		assertEquals(ReDubStreams.LEAD, firstVideo1);
+		List<Long> copy0 = ptsOn(out, audio.get(0));
+		List<Long> copy1 = ptsOn(out, audio.get(1));
+		assertEquals(firstVideo1, copy1.get(0));
+		assertEquals(firstVideo1, copy0.get(0));
+		assertEquals(copy0, copy1);
+	}
+
 	@Test
 	public void audioIsInterleavedByDueTime() throws Exception {
 		List<MTSPacket> out = drain(ReDubStreams.video(2, 50), ReDubStreams.audio(1, 50, AUDIO_PCR));
