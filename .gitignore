@@ -7,3 +7,6 @@ build/
 
 # Local test media (copied from D:\media for the wip tests); not for git
 /media/
+
+# Maven build output
+/target/
