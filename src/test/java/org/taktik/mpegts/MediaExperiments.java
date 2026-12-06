@@ -1,0 +1,98 @@
+package org.taktik.mpegts;
+
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.taktik.mpegts.sinks.MTSSink;
+import org.taktik.mpegts.sinks.PCRDebugTransportFilter;
+import org.taktik.mpegts.sinks.TeeSink;
+import org.taktik.mpegts.sinks.UDPTransport;
+import org.taktik.mpegts.sinks.hls.HLSSink;
+
+/**
+ * Shared set-up for the playout experiments ported from {@code wip} ({@link Streamer3Test},
+ * {@link Streamer4Test}). They play local media that is not in git, so they run only with
+ * {@code -Dmedia.experiments=true}, and each one skips if a file it needs is missing.
+ *
+ * <ul>
+ * <li>{@code -Dmedia.dir}: where the media is (default {@code media}, the git-ignored folder at the
+ *     project root, holding copies of {@code wip}'s {@code D:/media}).</li>
+ * <li>{@code -Dhls.dir}: where the HLS output goes (default {@code /dev/shm/hls_live}).</li>
+ * <li>{@code -Dexperiment.seconds}: stop after this long; by default an experiment runs until its
+ *     programme ends, which may be never.</li>
+ * </ul>
+ *
+ * Output goes to UDP port 1234 (watch {@code udp://@:1234} in VLC), with {@code wip}'s PCR logging,
+ * and to an {@link HLSSink} (play {@code master.m3u8} in the HLS directory).
+ */
+final class MediaExperiments {
+	static final String ENABLE = "media.experiments";
+
+	private static final Logger LOGGER = LoggerFactory.getLogger(MediaExperiments.class);
+	private static final Pattern OWN_FILES = Pattern.compile("master\\.m3u8|out_\\d+(_\\d+\\.ts|\\.m3u8)(\\.tmp)?");
+	/** The media's four programmes, all on the same ladder: number, bandwidth, width, height. */
+	private static final int[][] LADDER = {
+			{101, 6_740_800, 1920, 1080},
+			{102, 2_340_817, 1280, 720},
+			{103, 803_739, 768, 432},
+			{104, 314_846, 640, 360}};
+
+	private MediaExperiments() {
+	}
+
+	/** A media file, or the test is skipped if it is missing. */
+	static File media(String name) {
+		File file = Path.of(System.getProperty("media.dir", "media"), name).toFile();
+		assumeTrue(file.isFile(), "media file missing: " + file);
+		return file;
+	}
+
+	/**
+	 * UDP port 1234 (through wip's PCR logging) and an HLSSink with one variant per programme of the
+	 * media's ladder, in a directory cleared of an earlier run's files.
+	 */
+	static MTSSink sinks(Duration segmentDuration, int playlistSize) throws IOException {
+		Path dir = Path.of(System.getProperty("hls.dir", "/dev/shm/hls_live"));
+		Files.createDirectories(dir);
+		try (Stream<Path> files = Files.list(dir)) {
+			for (Path file : files.filter(f -> OWN_FILES.matcher(f.getFileName().toString()).matches()).toList()) {
+				Files.delete(file);
+			}
+		}
+		HLSSink.Builder hls = HLSSink.builder()
+				.outputDir(dir)
+				.segmentDuration(segmentDuration)
+				.playlistSize(playlistSize);
+		for (int[] v : LADDER) {
+			hls.variant(v[0], v[1], v[2], v[3]);
+		}
+		LOGGER.info("Playing to udp://@:1234 and {}", dir.resolve("master.m3u8"));
+		return TeeSink.of(hls.build(), PCRDebugTransportFilter.wrap(UDPTransport.builder()
+				.setAddress("127.0.0.1")
+				.setPort(1234)
+				.setSoTimeout(5000)
+				.setTtl(1)
+				.build()));
+	}
+
+	/** Streams until the programme ends, or for {@code -Dexperiment.seconds} if set. */
+	static void run(Streamer streamer) throws InterruptedException {
+		streamer.stream();
+		Long seconds = Long.getLong("experiment.seconds");
+		if (seconds == null) {
+			streamer.join();
+		} else {
+			Thread.sleep(seconds * 1000);
+			streamer.stop(); // also waits for the streaming thread
+		}
+	}
+}
