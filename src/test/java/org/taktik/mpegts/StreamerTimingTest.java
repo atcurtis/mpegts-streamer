@@ -165,24 +165,36 @@ public class StreamerTimingTest {
 		}
 	}
 
+	/** Latest PTS (90 kHz) on {@code pid} before the splice, and earliest after it. */
+	private static long[] ptsAroundSplice(List<Sent> sent, int pid) {
+		long before = Long.MIN_VALUE;
+		long after = Long.MAX_VALUE;
+		for (int i = 0; i < sent.size(); i++) {
+			byte[] p = sent.get(i).bytes();
+			Long pts = TestPackets.readPts(p);
+			if (pts == null || TestPackets.pid(p) != pid) {
+				continue;
+			}
+			if (i < PACKETS_PER_COPY) {
+				before = Math.max(before, pts);
+			} else {
+				after = Math.min(after, pts);
+			}
+		}
+		return new long[] {before, after};
+	}
+
 	@Test
-	public void spliceWaitsForLatestTimestamp() throws Exception {
+	public void spliceLeavesNoGapBeyondTheSourcesOwn() throws Exception {
 		List<Sent> sent = run(splice(), null);
-		long latest = 0;
-		for (int i = 0; i < PACKETS_PER_COPY; i++) {
-			Long pts = TestPackets.readPts(sent.get(i).bytes());
-			if (pts != null) {
-				latest = Math.max(latest, pts * 300);
-			}
-		}
-		for (int i = PACKETS_PER_COPY; i < sent.size(); i++) {
-			Long pcr = TestPackets.readPcr(sent.get(i).bytes());
-			if (pcr != null) {
-				assertTrue(pcr >= latest, "first PCR after splice " + pcr + " is before latest PTS " + latest);
-				return;
-			}
-		}
-		throw new AssertionError("no PCR after the splice");
+		// Each audio PES of the sample holds 120 ms (10800 ticks): the next should follow on exactly.
+		long[] audio = ptsAroundSplice(sent, 257);
+		long audioStep = audio[1] - audio[0];
+		assertTrue(audioStep >= 10_800 && audioStep <= 10_800 + 1, "audio PTS step across the splice: " + audioStep / 90 + " ms");
+		// The sample's audio runs 0.5 s past its last video frame, so video has that gap and no more.
+		long[] video = ptsAroundSplice(sent, 256);
+		long videoStep = video[1] - video[0];
+		assertTrue(videoStep > 0 && videoStep <= 54_000, "video PTS step across the splice: " + videoStep / 90 + " ms");
 	}
 
 	/** Output PCR minus source PCR for each PCR packet, in order. */

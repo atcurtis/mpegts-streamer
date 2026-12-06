@@ -22,6 +22,8 @@ public class RetimerTest {
 
 	private static final long SECOND = 27_000_000L;
 	private static final long FORTY_MS = SECOND / 25;
+	/** With nothing known of the new source, its PCR maps one 90 kHz tick after the latest timestamp sent. */
+	private static final long AFTER = 300;
 
 	private Retimer retimer;
 
@@ -71,7 +73,7 @@ public class RetimerTest {
 		Retimer.Scheduled first = only(retimer.process(pcrWithPes(256, 50_000_000, 200_000, null), 0));
 		long latestSent = readPts(first.packet()) * 300;
 		Retimer.Scheduled s = only(retimer.process(pcr(256, 10_000_000), 500));
-		assertEquals(Math.max(500, latestSent), s.sendAtTicks());
+		assertEquals(Math.max(500, latestSent + AFTER), s.sendAtTicks());
 	}
 
 	@Test
@@ -90,8 +92,8 @@ public class RetimerTest {
 		MTSPacket splice = pcr(256, 77_000_000);
 		splice.setSourceStart(true);
 		Retimer.Scheduled s = only(retimer.process(splice, 10));
-		assertEquals(latestPts * 300, s.sendAtTicks());
-		assertEquals(latestPts * 300, readPcr(s.packet()));
+		assertEquals(latestPts * 300 + AFTER, s.sendAtTicks());
+		assertEquals(latestPts * 300 + AFTER, readPcr(s.packet()));
 	}
 
 	@Test
@@ -222,6 +224,20 @@ public class RetimerTest {
 	}
 
 	@Test
+	public void lookAheadLetsTheNewSourceFollowOnDirectly() {
+		Retimer.Scheduled first = only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
+		long latestSent = readPts(first.packet()) * 300;
+		MTSPacket splice = pcr(256, 90_000_000);
+		splice.setSourceStart(true);
+		// The new source's first frame is 0.5 s after its first PCR.
+		MTSPacket firstFrame = pes(256, 90_000_000 / 300 + 45_000, null);
+		Retimer.Scheduled s = only(retimer.process(splice, 10, List.of(firstFrame)));
+		assertEquals(latestSent + AFTER - SECOND / 2, s.sendAtTicks(), "the PCR comes 0.5 s before the frame it leads");
+		only(retimer.process(firstFrame, 10));
+		assertEquals(latestSent / 300 + 1, readPts(firstFrame), "the first new frame directly follows the last");
+	}
+
+	@Test
 	public void newProgramsAfterSpliceShareAnchor() {
 		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
 		MTSPacket start = payload(0x11); // e.g. an SI packet that begins the new source
@@ -232,7 +248,7 @@ public class RetimerTest {
 		retimer.updateProgram(5001, 513, new int[] {513});
 		Retimer.Scheduled first = only(retimer.process(pcr(512, 123_456_000), 20));
 		Retimer.Scheduled second = only(retimer.process(pcr(513, 987_000_000), 50));
-		assertEquals(90_000L * 300, first.sendAtTicks());
+		assertEquals(90_000L * 300 + AFTER, first.sendAtTicks());
 		assertEquals(first.sendAtTicks(), second.sendAtTicks());
 		assertTrue(retimer.process(pes(257, 1, null), 60).isEmpty(),
 				"a timed packet on the old program's PID is dropped, not sent on a foreign clock");
@@ -262,7 +278,7 @@ public class RetimerTest {
 		MTSPacket splice = pcr(256, 77_000_000);
 		splice.setSourceStart(true);
 		Retimer.Scheduled s = only(retimer.process(splice, 10));
-		assertEquals(90_000L * 300, s.sendAtTicks(), "anchored after the normal PTS, not the outlier");
+		assertEquals(90_000L * 300 + AFTER, s.sendAtTicks(), "anchored after the normal PTS, not the outlier");
 	}
 
 	@Test
@@ -273,7 +289,7 @@ public class RetimerTest {
 		retimer.process(pes(257, 90_000L * 3, null), 0);        // 3 s lead: beyond 2 s, ignored
 		MTSPacket splice = pcr(256, 77_000_000);
 		splice.setSourceStart(true);
-		assertEquals(90_000L * 300, only(retimer.process(splice, 10)).sendAtTicks());
+		assertEquals(90_000L * 300 + AFTER, only(retimer.process(splice, 10)).sendAtTicks());
 	}
 
 	@Test

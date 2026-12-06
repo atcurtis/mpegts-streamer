@@ -18,6 +18,12 @@ public class Streamer {
 	static final Logger log = LoggerFactory.getLogger("streamer");
 
 	private static final long POLL_TIMEOUT_MILLIS = 1;
+	/**
+	 * At a new source, how long to wait at most for the buffer to fill, so the retimer can look far
+	 * enough ahead to splice it on without a gap. The player is still playing out the previous
+	 * source meanwhile.
+	 */
+	private static final long SPLICE_LOOK_AHEAD_WAIT_NANOS = 500_000_000L;
 
 	private MTSSource source;
 	private MTSSink sink;
@@ -136,9 +142,13 @@ public class Streamer {
 				}
 			}
 
+			if (packet.isSourceStart()) {
+				awaitLookAhead();
+			}
+
 			readProgramTables(packet);
 
-			for (Retimer.Scheduled scheduled : retimer.process(packet, ticksNow())) {
+			for (Retimer.Scheduled scheduled : retimer.process(packet, ticksNow(), buffer)) {
 				if (scheduled.sendAtTicks() != Retimer.NO_WAIT) {
 					sleepUntil(scheduled.sendAtTicks());
 				}
@@ -198,6 +208,19 @@ public class Streamer {
 				}
 			} catch (RuntimeException e) {
 				log.warn("Ignoring malformed PSI section on PID {}; keeping the previous tables", pid, e);
+			}
+		}
+	}
+
+	/** Waits, briefly, until the buffer is full or the source has ended. Real time: this waits for the buffering thread. */
+	private void awaitLookAhead() {
+		long deadline = System.nanoTime() + SPLICE_LOOK_AHEAD_WAIT_NANOS;
+		while (!streamingShouldStop && !endOfSourceReached && buffer.remainingCapacity() > 0
+				&& System.nanoTime() < deadline) {
+			try {
+				Thread.sleep(1);
+			} catch (InterruptedException e) {
+				// Loop round to re-check streamingShouldStop.
 			}
 		}
 	}

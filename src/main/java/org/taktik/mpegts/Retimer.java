@@ -18,8 +18,15 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Each program clock (one per PCR PID, shared by every program that uses that PID) has an
  * offset, {@code outputTime = sourceTime + offset}, set when its first PCR is seen (it is then
- * <em>anchored</em>). A discontinuity unanchors every clock; they re-anchor at
- * {@code max(now, latest PTS/DTS sent)}, so no stream's timestamps go backwards.
+ * <em>anchored</em>). A discontinuity unanchors every clock.
+ *
+ * <p>Clocks re-anchor together at the earliest output time that keeps every stream continuous: no
+ * first PCR in the past, and each stream's first new PTS/DTS at least one PES step after that
+ * stream's last one (a stream not sent before comes after every timestamp sent). The first new
+ * timestamps are found by looking ahead at the packets the caller has queued, up to
+ * {@link #LOOK_AHEAD_TICKS} of source time; a stream not found there is assumed to start no
+ * earlier than its PCR. So a splice leaves no gap beyond the sources' own, and nothing goes
+ * backwards.
  *
  * <p>This class only decides; it never sleeps. {@link #process} rewrites packets in place and
  * returns those to send now, each with the output time it must not be sent before.
@@ -29,6 +36,9 @@ final class Retimer {
 
 	/** {@link Scheduled#sendAtTicks()} of a packet that can be sent immediately. */
 	static final long NO_WAIT = Long.MIN_VALUE;
+
+	/** How far past a clock's first PCR to look ahead for its streams' first timestamps: 1 s. */
+	static final long LOOK_AHEAD_TICKS = 27_000_000L;
 
 	/** Default for how far a PTS/DTS may lead its clock's PCR and still count as sent: 10 s. */
 	static final long DEFAULT_MAX_LEAD_TICKS = 10 * 27_000_000L;
@@ -51,6 +61,8 @@ final class Retimer {
 		long lastSourcePcr;
 		boolean warnedAboutDrops;
 		boolean warnedAboutLead;
+		/** The elementary stream PIDs of the programs on this clock. */
+		final BitSet esPids = new BitSet();
 		final ArrayDeque<MTSPacket> held = new ArrayDeque<>();
 
 		Clock(int pcrPid) {
@@ -71,8 +83,17 @@ final class Retimer {
 	/** Indexed by PID: the clock of each PID in a known program, or null. */
 	private final Clock[] clocksByPid = new Clock[Constants.PID_COUNT];
 	private long latestSentTicks;
+	/** {@link #latestSentTicks} at the last discontinuity: what re-anchoring streams with no history must follow. */
+	private long latestSentBeforeAnchoring;
+	/** Indexed by PID: the latest PTS/DTS sent (27 MHz ticks), or NONE. */
+	private final long[] latestSentByPid = new long[Constants.PID_COUNT];
+	/** Indexed by PID: the smallest step seen between successive PES decode times, or 0. */
+	private final long[] pesStepByPid = new long[Constants.PID_COUNT];
+	/** Indexed by PID: the decode time of the last PES sent since the last discontinuity, or NONE. */
+	private final long[] lastDecodeByPid = new long[Constants.PID_COUNT];
 	private Long sharedAnchor;
 	private long reanchorCount;
+	private static final long NONE = Long.MIN_VALUE;
 
 	Retimer(long thresholdTicks, int maxHeldPackets) {
 		this(thresholdTicks, DEFAULT_MAX_LEAD_TICKS, maxHeldPackets);
@@ -88,6 +109,8 @@ final class Retimer {
 		this.thresholdTicks = thresholdTicks;
 		this.maxLeadTicks = maxLeadTicks;
 		this.maxHeldPackets = maxHeldPackets;
+		Arrays.fill(latestSentByPid, NONE);
+		Arrays.fill(lastDecodeByPid, NONE);
 	}
 
 	/** How many times the output timebase has been re-anchored, including at the first new source. */
@@ -129,13 +152,18 @@ final class Retimer {
 		for (Program program : programsByPmtPid.values()) {
 			Clock clock = null;
 			if (program.pcrPid != Constants.NULL_PID) {
+				boolean first = !clocks.containsKey(program.pcrPid);
 				clock = clocks.computeIfAbsent(program.pcrPid,
 						pid -> clocksByPcrPid.getOrDefault(pid, new Clock(pid)));
+				if (first) {
+					clock.esPids.clear();
+				}
 				clocksByPid[program.pcrPid] = clock;
 			}
 			for (int pid : program.esPids) {
 				if (clock != null) {
 					clocksByPid[pid] = clock;
+					clock.esPids.set(pid);
 				}
 			}
 		}
@@ -154,6 +182,14 @@ final class Retimer {
 	 * Packets of a clock that is not yet anchored are held, and released with its first PCR.
 	 */
 	List<Scheduled> process(MTSPacket packet, long nowTicks) {
+		return process(packet, nowTicks, List.of());
+	}
+
+	/**
+	 * As {@link #process(MTSPacket, long)}, with the packets that will follow, in order, for looking
+	 * ahead when re-anchoring. They are only read, never changed.
+	 */
+	List<Scheduled> process(MTSPacket packet, long nowTicks, Iterable<MTSPacket> upcoming) {
 		if (packet.isSourceStart()) {
 			discontinuity("new source");
 		}
@@ -174,10 +210,20 @@ final class Retimer {
 			clock.lastSourcePcr = sourcePcr;
 			if (clock.offset == null) {
 				// Clocks anchoring together share one anchor; one anchoring later starts afresh.
+				Map<Clock, AnchorPlan> plans = plan(clock, sourcePcr, packet, upcoming);
 				if (sharedAnchor == null || nowTicks - sharedAnchor > thresholdTicks) {
-					sharedAnchor = Math.max(nowTicks, latestSentTicks);
+					long anchor = nowTicks;
+					for (AnchorPlan plan : plans.values()) {
+						anchor = Math.max(anchor, plan.earliestAnchor());
+					}
+					sharedAnchor = anchor;
 				}
-				clock.offset = sharedAnchor - sourcePcr;
+				long anchor = Math.max(sharedAnchor, plans.get(clock).earliestAnchor());
+				if (anchor != sharedAnchor) {
+					log.debug("PCR PID {} anchors {} ms after the others to keep its streams continuous",
+							clock.pcrPid, (anchor - sharedAnchor) / 27_000);
+				}
+				clock.offset = anchor - sourcePcr;
 				clock.warnedAboutDrops = false;
 				clock.warnedAboutLead = false;
 			}
@@ -231,6 +277,117 @@ final class Retimer {
 			clock.offset = null;
 		}
 		sharedAnchor = null;
+		latestSentBeforeAnchoring = latestSentTicks;
+		Arrays.fill(lastDecodeByPid, NONE);
+	}
+
+	/** What one unanchored clock needs: its first PCR, and the earliest new PTS/DTS on each of its PIDs. */
+	private static final class AnchorPlan {
+		final long firstPcr;
+		final Map<Integer, Long> earliest = new HashMap<>();
+		long anchor = Long.MIN_VALUE;
+
+		AnchorPlan(long firstPcr) {
+			this.firstPcr = firstPcr;
+		}
+
+		long earliestAnchor() {
+			return anchor;
+		}
+	}
+
+	/**
+	 * Plans the anchoring of {@code clock}, whose first PCR is in {@code packet}, and of every other
+	 * unanchored clock whose first PCR is among the packets looked ahead at.
+	 */
+	private Map<Clock, AnchorPlan> plan(Clock clock, long sourcePcr, MTSPacket packet, Iterable<MTSPacket> upcoming) {
+		Map<Clock, AnchorPlan> plans = new HashMap<>();
+		AnchorPlan own = new AnchorPlan(sourcePcr);
+		plans.put(clock, own);
+		for (MTSPacket held : clock.held) {
+			noteEarliest(own, held);
+		}
+		noteEarliest(own, packet);
+		Map<Clock, List<MTSPacket>> beforeFirstPcr = new HashMap<>();
+		for (MTSPacket next : upcoming) {
+			if (next.isSourceStart()) {
+				break; // the next splice: another anchoring
+			}
+			Clock nextClock = clocksByPid[next.getPid()];
+			if (nextClock == null || nextClock.offset != null) {
+				continue;
+			}
+			Long pcr = pcrOf(next, nextClock);
+			if (pcr != null && pcr - own.firstPcr > LOOK_AHEAD_TICKS && nextClock == clock) {
+				break; // far enough
+			}
+			AnchorPlan plan = plans.get(nextClock);
+			if (plan == null) {
+				if (pcr == null) {
+					beforeFirstPcr.computeIfAbsent(nextClock, k -> new ArrayList<>()).add(next);
+					continue;
+				}
+				plan = new AnchorPlan(pcr);
+				plans.put(nextClock, plan);
+				for (MTSPacket held : nextClock.held) {
+					noteEarliest(plan, held);
+				}
+				for (MTSPacket early : beforeFirstPcr.getOrDefault(nextClock, List.of())) {
+					noteEarliest(plan, early);
+				}
+			}
+			if (pcr != null && pcr - plan.firstPcr > LOOK_AHEAD_TICKS) {
+				continue;
+			}
+			noteEarliest(plan, next);
+		}
+		for (Map.Entry<Clock, AnchorPlan> entry : plans.entrySet()) {
+			AnchorPlan plan = entry.getValue();
+			BitSet pids = (BitSet) entry.getKey().esPids.clone();
+			plan.earliest.keySet().forEach(pids::set);
+			boolean foundAny = !plan.earliest.isEmpty();
+			for (int pid = pids.nextSetBit(0); pid >= 0; pid = pids.nextSetBit(pid + 1)) {
+				Long earliest = plan.earliest.get(pid);
+				long mustFollow;
+				if (latestSentByPid[pid] != NONE) {
+					mustFollow = latestSentByPid[pid] + Math.max(pesStepByPid[pid], 300);
+				} else if (earliest != null || !foundAny) {
+					// A stream new to the output follows everything sent before. With nothing found
+					// ahead at all, that is all we can go on.
+					mustFollow = latestSentBeforeAnchoring + (latestSentBeforeAnchoring > 0 ? 300 : 0);
+				} else {
+					continue; // found nothing for a stream never timed before (e.g. data): don't wait for it
+				}
+				// Not found: a valid stream never stamps a frame before its PCR. Found: at most 1 s
+				// before the PCR counts, so one corrupt value cannot hold the output up for long.
+				long lead = earliest == null ? 0 : Math.max(earliest - plan.firstPcr, -LOOK_AHEAD_TICKS);
+				plan.anchor = Math.max(plan.anchor, mustFollow - lead);
+			}
+		}
+		return plans;
+	}
+
+	private static Long pcrOf(MTSPacket packet, Clock clock) {
+		MTSPacket.AdaptationField field = packet.getAdaptationField();
+		if (packet.getPid() == clock.pcrPid && field != null && field.isPcrFlag() && field.getPcr() != null) {
+			return field.getPcr().getValue();
+		}
+		return null;
+	}
+
+	private static void noteEarliest(AnchorPlan plan, MTSPacket packet) {
+		if (!PesTimestamps.isPesStart(packet)) {
+			return;
+		}
+		ByteBuffer payload = packet.getPayload();
+		if (!PesTimestamps.hasPts(payload)) {
+			return;
+		}
+		long earliest = PesTimestamps.read(payload, PesTimestamps.PTS_OFFSET) * 300;
+		if (PesTimestamps.hasDts(payload)) {
+			earliest = Math.min(earliest, PesTimestamps.read(payload, PesTimestamps.DTS_OFFSET) * 300);
+		}
+		plan.earliest.merge(packet.getPid(), earliest, Math::min);
 	}
 
 	private static boolean hasTimestamps(MTSPacket packet) {
@@ -251,16 +408,20 @@ final class Retimer {
 			ByteBuffer payload = packet.getPayload();
 			if (PesTimestamps.hasPts(payload)) {
 				PesTimestamps.shift(payload, offset / 300);
-				noteSent(clock, PesTimestamps.read(payload, PesTimestamps.PTS_OFFSET) * 300);
+				int pid = packet.getPid();
+				long decode = PesTimestamps.read(payload, PesTimestamps.PTS_OFFSET) * 300;
+				noteSent(clock, pid, decode);
 				if (PesTimestamps.hasDts(payload)) {
-					noteSent(clock, PesTimestamps.read(payload, PesTimestamps.DTS_OFFSET) * 300);
+					decode = PesTimestamps.read(payload, PesTimestamps.DTS_OFFSET) * 300;
+					noteSent(clock, pid, decode);
 				}
+				notePesStep(pid, decode);
 			}
 		}
 	}
 
 	/** Counts a sent PTS/DTS towards the latest timestamp sent, unless it leads its clock too far to be real. */
-	private void noteSent(Clock clock, long timestampTicks) {
+	private void noteSent(Clock clock, int pid, long timestampTicks) {
 		if (timestampTicks - clock.lastOutputPcr() > maxLeadTicks) {
 			if (!clock.warnedAboutLead) {
 				clock.warnedAboutLead = true;
@@ -270,5 +431,19 @@ final class Retimer {
 			return;
 		}
 		latestSentTicks = Math.max(latestSentTicks, timestampTicks);
+		latestSentByPid[pid] = Math.max(latestSentByPid[pid], timestampTicks);
+	}
+
+	/** Keeps the smallest positive step between a PID's successive PES decode times: one PES's duration. */
+	private void notePesStep(int pid, long decode) {
+		long last = lastDecodeByPid[pid];
+		lastDecodeByPid[pid] = decode;
+		if (last == NONE) {
+			return;
+		}
+		long step = decode - last;
+		if (step > 0 && step <= LOOK_AHEAD_TICKS && (pesStepByPid[pid] == 0 || step < pesStepByPid[pid])) {
+			pesStepByPid[pid] = step;
+		}
 	}
 }

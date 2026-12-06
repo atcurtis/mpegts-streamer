@@ -50,14 +50,21 @@ make the output drift away from real time.
 
 - **A: start the next source immediately at a splice.** The new audio overlaps
   audio already sent by about 0.5 s and players glitch. Rejected.
-- **B1 (chosen): start the next source once everything already sent has been
-  presented.** The new source's first PCR maps to the latest PTS or DTS already
-  sent on the output clock. This is safe without reading ahead because a valid
-  stream never has a PTS earlier than its PCR. The gap is about 1.2 s with the
-  test file.
-- **B2: read ahead about 1 s into the next source** to find each stream's first
-  PTS and make the gap exactly the overlap (about 0.5 s). Rejected because it is
-  more code and stalls when a live source arrives slowly.
+- **B1 (first chosen, now the fallback): start the next source once everything
+  already sent has been presented.** The new source's first PCR maps to the
+  latest PTS or DTS already sent on the output clock. This is safe without
+  reading ahead because a valid stream never has a PTS earlier than its PCR. The
+  gap is about 1.2 s with the test file, which the user found too noticeable.
+- **B2 (chosen since): look up to 1 s ahead into the next source** to find each
+  stream's first PTS/DTS, and make each stream follow on from its own last PES.
+  With the test file, audio is seamless and video has a 0.5 s gap, which is the
+  file's own audio running on past its last frame. The look-ahead reads the
+  packets already queued in `Streamer`'s buffer, so nothing is held back or
+  reordered. At a new source `Streamer` waits up to 500 ms for that buffer to
+  fill; the player is still playing out the previous source meanwhile, so the
+  wait costs nothing on screen. The original worry, stalling on a slow live
+  source, is limited to that 500 ms, and whatever the look-ahead misses falls
+  back to B1's rule.
 
 Where the rewriting happens (decided in conversation, my proposal):
 
@@ -96,13 +103,26 @@ Where the rewriting happens (decided in conversation, my proposal):
 A program is *anchored* when its offset is known. A program is unanchored at the
 start, and becomes unanchored again after a discontinuity.
 
-- **On a program's first PCR packet while unanchored:**
-  `anchorTime = max(outputClockNow, latestTimestampSent)` and
-  `offset = anchorTime - sourcePCR`.
-  - `latestTimestampSent` is the latest PTS or DTS sent on any stream so far,
-    converted to 27 MHz ticks. At start-up it is 0.
+- **On a program's first PCR packet while unanchored:** `offset = anchorTime -
+  sourcePCR`, where `anchorTime` is the earliest output time such that:
+  - it is not before `outputClockNow`;
+  - each stream that has been sent before has its first new PTS/DTS at least one
+    PES step after its latest one sent (the step is the smallest seen between
+    that stream's PES, e.g. 120 ms for the test file's audio);
+  - each stream new to the output has its first PTS/DTS after every timestamp
+    sent before the discontinuity.
+  - A stream's first new PTS/DTS is looked for in the packets held for the clock
+    and the packets queued after this one, up to 1 s of source time past the
+    first PCR or the next source start. A stream not found there is assumed to
+    start no earlier than the PCR (B1's rule), except that a stream never timed
+    before is ignored if other streams were found, so a data PID without PES
+    can't bring back the full gap.
+  - A first timestamp more than 1 s before its PCR (invalid) is treated as 1 s
+    before it, so one corrupt value can't hold the output up for long.
   - If several programs re-anchor after the same discontinuity, they all use the
-    same `anchorTime`, fixed when the first of them anchors.
+    same `anchorTime`. It is fixed when the first of them anchors, from every
+    program whose first PCR is in the look-ahead. A program anchoring later uses
+    it too, unless that would send one of its timestamps backwards.
 - **Packets of an unanchored program that arrive before its first PCR** are held
   in a small queue and sent, rewritten, once the program anchors.
   - *Builder's call:* the queue is bounded by `bufferSize`. If it fills up, the
@@ -171,8 +191,8 @@ offset is kept, so `Streamer` waits out the gap in real time.
   - A gap above the threshold, a backwards jump, or a set source-start flag
     re-anchors.
   - After a splice of the test file onto itself, PTS and DTS never go backwards
-    on any PID, and the first new PCR is at or after the latest PTS sent before
-    the splice.
+    on any PID, audio follows on exactly (one 120 ms PES step), and video's gap
+    is no more than the file's own 0.5 s.
   - Two programs with different source clocks both map onto the output clock.
   - A test that drops packets from a source and checks timing continues.
 - **Existing tests:**
