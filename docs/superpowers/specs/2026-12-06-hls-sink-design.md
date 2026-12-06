@@ -38,7 +38,8 @@ re-muxing and no external process.
   in the subtitle track, so players can switch quality cleanly. This holds when the
   encoders put key frames at the same timestamps in every program.
 - **Discontinuities:** a new source, and every other re-anchor of the output
-  timebase, always starts a new segment tagged `#EXT-X-DISCONTINUITY`.
+  timebase, starts a new segment tagged `#EXT-X-DISCONTINUITY`, unless the
+  `maxSeamlessGap` option is set and the timestamps carry on (see below).
 - **Wall-clock mapping:** `#EXT-X-PROGRAM-DATE-TIME` on every segment.
 - **Cheap per packet:** a map lookup and a file write; nothing is decoded.
 
@@ -176,14 +177,25 @@ re-muxing and no external process.
   variant's own PMT continuity counter, so the PMT PID stays continuous within each
   segment.
 - **Discontinuities:**
-  - `Streamer` calls the new `MTSSink.discontinuity()` just before sending the first
-    packet after any re-anchor of the output timebase. That includes a new source,
-    a PCR discontinuity, a PCR jump or backstep, falling behind, and a stall.
-  - `Retimer` reports re-anchors to `Streamer` through a counter that `Streamer`
-    checks after each `process()` call.
+  - `Streamer` calls `MTSSink.discontinuity(Discontinuity)` once the output
+    timebase has been anchored, before the first packet with a timestamp on it:
+    at start-up, and after a new source, a PCR discontinuity, a PCR jump or
+    backstep, falling behind, and a stall. PAT and PMT packets may go before it.
+  - `Retimer` reports anchorings to `Streamer` through a counter that `Streamer`
+    checks before each packet it sends, with the largest gap any stream's
+    timestamps were left with. `Discontinuity.timestampGap()` carries it, or null
+    when the timestamps don't follow on (start-up, a new stream, a stream not
+    found in the look-ahead).
   - The sink then sets a pending-discontinuity flag. Every variant cuts at its next
     key frame, whatever `segmentDuration` says, and the new segment is tagged
     `#EXT-X-DISCONTINUITY`.
+  - *Option, `maxSeamlessGap(Duration)`, not set by default:* when the
+    timestamps follow on with no gap above it, and no variant's streams (PIDs and
+    stream types in its PMT) changed since the last re-anchor, nothing is cut or
+    tagged, so players play straight on instead of resetting their decoders. HLS
+    requires the tag when encoding parameters change, which the sink can't see, so
+    this is only for sources encoded alike. With the looped test file, the gap is
+    about 0.53 s, or about 0.05 s with `setTrimAudioAtSplices`.
   - The subtitle segment that starts at variant 0's forced cut is tagged too.
   - `isSourceStart()` isn't used by the sink. Re-anchoring already covers it, even
     when the flagged packet was dropped.

@@ -266,6 +266,58 @@ public class RetimerTest {
 	}
 
 	@Test
+	public void firstAnchorHasNoKnownGap() {
+		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
+		assertEquals(1, retimer.anchorCount());
+		assertEquals(null, retimer.lastAnchorGapTicks(), "nothing came before it to continue from");
+	}
+
+	@Test
+	public void seamlessSpliceHasNoGap() {
+		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
+		MTSPacket splice = pcr(256, 90_000_000);
+		splice.setSourceStart(true);
+		MTSPacket firstFrame = pes(256, 90_000_000 / 300 + 45_000, null);
+		only(retimer.process(splice, 10, List.of(firstFrame)));
+		assertEquals(2, retimer.anchorCount());
+		assertEquals(0L, retimer.lastAnchorGapTicks());
+	}
+
+	@Test
+	public void spliceGapIsTheLargestAmongTheStreams() {
+		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0)); // video at 1 s
+		only(retimer.process(pes(257, 90_000, null), 0));              // audio at 1 s
+		MTSPacket splice = pcr(256, 90_000_000);
+		splice.setSourceStart(true);
+		List<MTSPacket> ahead = List.of(
+				pes(256, 300_000 + 45_000, null), // video leads its PCR by 0.5 s
+				pes(257, 300_000 + 9_000, null)); // audio by 0.1 s: audio sets the anchor
+		only(retimer.process(splice, 10, ahead));
+		assertEquals(SECOND * 4 / 10, retimer.lastAnchorGapTicks(), "video starts 0.4 s later than it could");
+	}
+
+	@Test
+	public void spliceGapIsUnknownWithoutLookAhead() {
+		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
+		MTSPacket splice = pcr(256, 90_000_000);
+		splice.setSourceStart(true);
+		only(retimer.process(splice, 10));
+		assertEquals(null, retimer.lastAnchorGapTicks());
+	}
+
+	@Test
+	public void spliceGapIncludesTimeTheOutputFellBehind() {
+		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
+		MTSPacket splice = pcr(256, 90_000_000);
+		splice.setSourceStart(true);
+		MTSPacket firstFrame = pes(256, 90_000_000 / 300 + 45_000, null);
+		long now = 40_000_000;
+		Retimer.Scheduled s = only(retimer.process(splice, now, List.of(firstFrame)));
+		assertEquals(now, s.sendAtTicks());
+		assertEquals(now - (SECOND + AFTER - SECOND / 2), retimer.lastAnchorGapTicks());
+	}
+
+	@Test
 	public void lookAheadLetsTheNewSourceFollowOnDirectly() {
 		Retimer.Scheduled first = only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0));
 		long latestSent = readPts(first.packet()) * 300;

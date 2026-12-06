@@ -28,6 +28,7 @@ import org.taktik.mpegts.PMTSection;
 import org.taktik.mpegts.PROGSection;
 import org.taktik.mpegts.SectionAssembler;
 import org.taktik.mpegts.StreamTypes;
+import org.taktik.mpegts.sinks.Discontinuity;
 import org.taktik.mpegts.sinks.MTSSink;
 import org.taktik.mpegts.sinks.VTTCue;
 
@@ -60,6 +61,12 @@ public final class HLSSink implements MTSSink {
 	private final List<Variant> variants;
 	private final String subtitleLanguage;
 	private final String subtitleName;
+	/** Re-anchors whose timestamps continue with at most this gap aren't marked; null: all are. */
+	private final Duration maxSeamlessGap;
+	/** Indexed by variant: its program's streams (PID and type) as of its last PMT, or null. */
+	private final List<String> streamsByVariant = new ArrayList<>();
+	/** Variants whose streams changed since the last re-anchor. */
+	private final BitSet streamsChanged = new BitSet();
 
 	private final Object cueLock = new Object();
 	private final List<VTTCue> earlyCues = new ArrayList<>();
@@ -89,6 +96,7 @@ public final class HLSSink implements MTSSink {
 		this.variants = List.copyOf(b.variants);
 		this.subtitleLanguage = b.subtitleLanguage;
 		this.subtitleName = b.subtitleName;
+		this.maxSeamlessGap = b.maxSeamlessGap;
 	}
 
 	public static Builder builder() {
@@ -194,8 +202,16 @@ public final class HLSSink implements MTSSink {
 	}
 
 	@Override
-	public void discontinuity() {
+	public void discontinuity(Discontinuity discontinuity) {
 		if (segmenters == null) {
+			return;
+		}
+		boolean changed = !streamsChanged.isEmpty();
+		streamsChanged.clear();
+		if (maxSeamlessGap != null && discontinuity.timestampsContinue() && !changed
+				&& discontinuity.timestampGap().compareTo(maxSeamlessGap) <= 0) {
+			log.info("Timestamps continue across the re-anchor (largest gap {} ms): no discontinuity marked",
+					discontinuity.timestampGap().toMillis());
 			return;
 		}
 		for (VariantSegmenter segmenter : segmenters) {
@@ -246,7 +262,9 @@ public final class HLSSink implements MTSSink {
 		if (pmt.getPcrPid() != Constants.NULL_PID) {
 			pids.set(pmt.getPcrPid());
 		}
+		StringBuilder streams = new StringBuilder();
 		for (PMTSection.PMTStream stream : pmt.getStreams()) {
+			streams.append(stream.getPid()).append(':').append(stream.getStreamTypeTag()).append(' ');
 			pids.set(stream.getPid());
 			if (videoPid < 0 && StreamTypes.isVideo(stream.getStreamTypeTag())) {
 				videoPid = stream.getPid();
@@ -258,6 +276,13 @@ public final class HLSSink implements MTSSink {
 					variants.get(index).programNumber(), index);
 		}
 		segmenters.get(index).setProgram(transportStreamId, pmtPid, videoPid, pids);
+		while (streamsByVariant.size() <= index) {
+			streamsByVariant.add(null);
+		}
+		String previous = streamsByVariant.set(index, streams.toString());
+		if (previous != null && !previous.equals(streams.toString())) {
+			streamsChanged.set(index);
+		}
 	}
 
 	@Override
@@ -353,6 +378,7 @@ public final class HLSSink implements MTSSink {
 		private Integer retainedSegments;
 		private Duration maxSegmentDuration;
 		private Duration subtitleDelay = Duration.ofSeconds(2);
+		private Duration maxSeamlessGap;
 		private final List<Variant> variants = new ArrayList<>();
 		private String subtitleLanguage;
 		private String subtitleName;
@@ -393,6 +419,19 @@ public final class HLSSink implements MTSSink {
 		/** How long after its interval ends a subtitle segment is written. Default 2 s. */
 		public Builder subtitleDelay(Duration subtitleDelay) {
 			this.subtitleDelay = subtitleDelay;
+			return this;
+		}
+
+		/**
+		 * Doesn't mark a re-anchor with {@code #EXT-X-DISCONTINUITY} (nor cut a segment for it) when
+		 * every stream's timestamps carry on across it, none with a gap longer than
+		 * {@code maxSeamlessGap}, and no variant's streams changed. Players then play straight on
+		 * instead of resetting their decoders. HLS requires the tag when encoding parameters
+		 * change, which this can't see: only use it when all sources are encoded alike. Default:
+		 * not set, every re-anchor is marked.
+		 */
+		public Builder maxSeamlessGap(Duration maxSeamlessGap) {
+			this.maxSeamlessGap = maxSeamlessGap;
 			return this;
 		}
 
@@ -444,6 +483,9 @@ public final class HLSSink implements MTSSink {
 			}
 			if (subtitleDelay == null || subtitleDelay.isNegative()) {
 				throw new IllegalArgumentException("subtitleDelay must not be negative");
+			}
+			if (maxSeamlessGap != null && maxSeamlessGap.isNegative()) {
+				throw new IllegalArgumentException("maxSeamlessGap must not be negative");
 			}
 			Set<Integer> programs = new HashSet<>();
 			for (Variant v : variants) {

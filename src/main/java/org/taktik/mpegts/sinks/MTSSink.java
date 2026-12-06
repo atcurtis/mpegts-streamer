@@ -15,11 +15,12 @@ public interface MTSSink extends AutoCloseable {
 	}
 
 	/**
-	 * Called just before the first packet sent after the output timebase was re-anchored: at
-	 * start-up, at each new source, and after any break in the source's timing. Timestamps after
-	 * this call do not follow on from those before it.
+	 * Called once the output timebase has been (re-)anchored, before the first packet with a PCR,
+	 * PTS or DTS on the new timebase: at start-up, at each new source, and after any break in the
+	 * source's timing. Packets without timestamps (PAT, PMT, …) may come before it. Whether the
+	 * timestamps follow on from those before, and with what gap, is in {@code discontinuity}.
 	 */
-	default void discontinuity() {
+	default void discontinuity(Discontinuity discontinuity) {
 	}
 
 	void send(MTSPacket packet) throws Exception;

@@ -38,7 +38,7 @@ public class TeeSinkTest {
 		}
 
 		@Override
-		public void discontinuity() {
+		public void discontinuity(Discontinuity discontinuity) {
 			log.add(name + " discontinuity");
 		}
 
@@ -106,7 +106,7 @@ public class TeeSinkTest {
 			tee.start(zero);
 			tee.notifyPatSection(packet, null);
 			tee.notifyPmtSection(packet, null);
-			tee.discontinuity();
+			tee.discontinuity(Discontinuity.BREAK);
 			tee.send(packet);
 		}
 		assertEquals(List.of(

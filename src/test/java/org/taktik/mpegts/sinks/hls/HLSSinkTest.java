@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import org.taktik.mpegts.sinks.Discontinuity;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.taktik.mpegts.MTSPacket;
@@ -127,7 +128,7 @@ public class HLSSinkTest {
 
 	private Driver started(HLSSink sink, int pmt1InfoBytes, int... patEntries) throws Exception {
 		sink.start(T0);
-		sink.discontinuity();
+		sink.discontinuity(Discontinuity.BREAK);
 		Driver driver = new Driver(sink, pmt1InfoBytes, patEntries);
 		driver.tables();
 		return driver;
@@ -200,11 +201,64 @@ public class HLSSinkTest {
 		assertEquals(zero.replace("out_0_", "out_1_"), read("out_1.m3u8"));
 	}
 
+	/** Two seconds of frames, a re-anchor described by {@code discontinuity}, then two more; returns playlist 0. */
+	private String acrossReanchor(HLSSink sink, Discontinuity discontinuity, Runnable between) throws Exception {
+		Driver driver = started(sink, 0, 1, PMT1, 2, PMT2);
+		driver.frames(0, ONE_S - FRAME, false);
+		between.run();
+		driver.sink.discontinuity(discontinuity);
+		driver.frames(ONE_S, ONE_S + TWO_S + TWO_S, false);
+		driver.sink.close();
+		return read("out_0.m3u8");
+	}
+
+	private static Discontinuity gap(long millis) {
+		return new Discontinuity(Duration.ofMillis(millis));
+	}
+
+	@Test
+	public void seamlessReanchorIsNotMarkedWhenAllowed() throws Exception {
+		String text = acrossReanchor(twoVariants().maxSeamlessGap(Duration.ofMillis(100)).build(), gap(50), () -> { });
+		assertFalse(text.contains("#EXT-X-DISCONTINUITY\n"), text);
+		assertTrue(text.contains("#EXTINF:2.000,\nout_0_0.ts"), "no cut forced at the re-anchor:\n" + text);
+		assertEquals(read("out_0.m3u8").replace("out_0_", "out_1_"), read("out_1.m3u8"), "variants stay aligned");
+	}
+
+	@Test
+	public void gapBeyondTheLimitIsMarked() throws Exception {
+		String text = acrossReanchor(twoVariants().maxSeamlessGap(Duration.ofMillis(100)).build(), gap(500), () -> { });
+		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n"), text);
+	}
+
+	@Test
+	public void breakIsMarkedEvenWhenAllowed() throws Exception {
+		String text = acrossReanchor(twoVariants().maxSeamlessGap(Duration.ofSeconds(1)).build(), Discontinuity.BREAK, () -> { });
+		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n"), text);
+	}
+
+	@Test
+	public void seamlessReanchorIsMarkedByDefault() throws Exception {
+		String text = acrossReanchor(twoVariants().build(), gap(0), () -> { });
+		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n"), text);
+	}
+
+	@Test
+	public void changedStreamsAreMarkedEvenWithoutAGap() throws Exception {
+		HLSSink sink = twoVariants().maxSeamlessGap(Duration.ofMillis(100)).build();
+		String text = acrossReanchor(sink, gap(0), () -> {
+			// Program 1's new source carries its audio on another PID.
+			for (MTSPacket packet : TestPackets.psiPackets(PMT1, TestPackets.pmtSection(1, VIDEO1, AUDIO1 + 100, 0))) {
+				sink.send(packet);
+			}
+		});
+		assertTrue(text.contains("#EXT-X-DISCONTINUITY\n"), text);
+	}
+
 	@Test
 	public void discontinuityCutsAllVariants() throws Exception {
 		Driver driver = started(twoVariants().build(), 0, 1, PMT1, 2, PMT2);
 		driver.frames(0, ONE_S - FRAME, false);
-		driver.sink.discontinuity();
+		driver.sink.discontinuity(Discontinuity.BREAK);
 		driver.frames(50 * ONE_S, 50 * ONE_S + TWO_S, false);
 		driver.sink.close();
 		for (String name : List.of("out_0", "out_1")) {
@@ -339,6 +393,8 @@ public class HLSSinkTest {
 				() -> twoVariants().retainedSegments(-1).build());
 		assertThrows(IllegalArgumentException.class,
 				() -> twoVariants().maxSegmentDuration(Duration.ofSeconds(1)).build());
+		assertThrows(IllegalArgumentException.class,
+				() -> twoVariants().maxSeamlessGap(Duration.ofMillis(-1)).build());
 		assertThrows(IllegalStateException.class,
 				() -> HLSSink.builder().outputDir(dir).build());
 		assertThrows(IllegalStateException.class,

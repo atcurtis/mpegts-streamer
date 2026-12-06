@@ -33,7 +33,9 @@ import org.taktik.mpegts.sources.ProgMTSSource;
  * stream also goes to UDP, as in {@link StreamerTest} ({@code udp://@:1234}), through a
  * {@link TeeSink}, so the two can be compared at each splice. Audio running past the last video
  * frame is trimmed at each splice ({@link Streamer.StreamerBuilder#setTrimAudioAtSplices}); run with
- * {@code -Dtrim.audio=false} to compare without. Takes about as long as the media plays,
+ * {@code -Dtrim.audio=false} to compare without. Splices whose timestamps carry on with at most a
+ * 250 ms gap aren't marked {@code #EXT-X-DISCONTINUITY} in the HLS output ({@code -Dhls.seamless.ms}
+ * sets the limit; -1 marks every splice). Takes about as long as the media plays,
  * {@value #LOOPS} × 30 s.
  */
 public class StreamerHLSTest {
@@ -62,7 +64,14 @@ public class StreamerHLSTest {
 		LOGGER.info("Writing HLS to {}; play {}", dir, dir.resolve("master.m3u8"));
 
 		File tsFile = new File(getClass().getResource("/file_example_MP4_480_1_5MG.ts").toURI());
-		HLSSink sink = HLSSink.builder()
+		// Splices whose timestamps carry on with at most this gap aren't marked as discontinuities.
+		long seamlessMillis = Long.parseLong(System.getProperty("hls.seamless.ms", "250"));
+		LOGGER.info("Leaving seamless splices unmarked: {}", seamlessMillis < 0 ? "no" : "up to " + seamlessMillis + " ms gap");
+		HLSSink.Builder hls = HLSSink.builder();
+		if (seamlessMillis >= 0) {
+			hls.maxSeamlessGap(Duration.ofMillis(seamlessMillis));
+		}
+		HLSSink sink = hls
 				.outputDir(dir)
 				.segmentDuration(SEGMENT)
 				.playlistSize(PLAYLIST_SIZE)

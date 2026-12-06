@@ -93,6 +93,8 @@ final class Retimer {
 	private final long[] lastDecodeByPid = new long[Constants.PID_COUNT];
 	private Long sharedAnchor;
 	private long reanchorCount;
+	private long anchorCount;
+	private Long lastAnchorGapTicks;
 	/** The latest output time any packet was scheduled for. */
 	private long lastScheduledTicks;
 	/** The reason for the discontinuity not yet followed by an anchoring, or null. */
@@ -117,6 +119,21 @@ final class Retimer {
 		this.maxHeldPackets = maxHeldPackets;
 		Arrays.fill(latestSentByPid, NONE);
 		Arrays.fill(lastDecodeByPid, NONE);
+	}
+
+	/** How many times the clocks have been anchored: once at the start, then once after each discontinuity. */
+	long anchorCount() {
+		return anchorCount;
+	}
+
+	/**
+	 * At the last anchoring, the largest gap any stream's timestamps were left with: how much later
+	 * than its last timestamp plus one PES step its first new one came, in 27 MHz ticks. Null when it
+	 * can't be known, or the timestamps don't continue: at the start, when a stream is new or wasn't
+	 * found in the look-ahead.
+	 */
+	Long lastAnchorGapTicks() {
+		return lastAnchorGapTicks;
 	}
 
 	/** How many times the output timebase has been re-anchored, including at the first new source. */
@@ -228,10 +245,16 @@ final class Retimer {
 				Map<Clock, AnchorPlan> plans = plan(clock, sourcePcr, packet, upcoming);
 				if (sharedAnchor == null || nowTicks - sharedAnchor > thresholdTicks) {
 					long anchor = nowTicks;
+					long loosest = Long.MAX_VALUE;
+					boolean known = true;
 					for (AnchorPlan plan : plans.values()) {
 						anchor = Math.max(anchor, plan.earliestAnchor());
+						loosest = Math.min(loosest, plan.loosest);
+						known &= !plan.gapUnknown;
 					}
 					sharedAnchor = anchor;
+					anchorCount++;
+					lastAnchorGapTicks = known && loosest != Long.MAX_VALUE ? anchor - loosest : null;
 					logReanchor(anchor);
 				}
 				long anchor = Math.max(sharedAnchor, plans.get(clock).earliestAnchor());
@@ -317,6 +340,10 @@ final class Retimer {
 		final long firstPcr;
 		final Map<Integer, Long> earliest = new HashMap<>();
 		long anchor = Long.MIN_VALUE;
+		/** The least any one stream needs the anchor to be: the stream left with the biggest gap. */
+		long loosest = Long.MAX_VALUE;
+		/** Whether some stream's gap can't be known: new to the output, or not found ahead. */
+		boolean gapUnknown;
 
 		AnchorPlan(long firstPcr) {
 			this.firstPcr = firstPcr;
@@ -392,7 +419,13 @@ final class Retimer {
 				// Not found: a valid stream never stamps a frame before its PCR. Found: at most 1 s
 				// before the PCR counts, so one corrupt value cannot hold the output up for long.
 				long lead = earliest == null ? 0 : Math.max(earliest - plan.firstPcr, -LOOK_AHEAD_TICKS);
-				plan.anchor = Math.max(plan.anchor, mustFollow - lead);
+				long needed = mustFollow - lead;
+				plan.anchor = Math.max(plan.anchor, needed);
+				if (earliest == null || latestSentByPid[pid] == NONE) {
+					plan.gapUnknown = true; // a guess, or a stream with nothing to continue from
+				} else {
+					plan.loosest = Math.min(plan.loosest, needed);
+				}
 			}
 		}
 		return plans;

@@ -78,8 +78,8 @@ public final class TeeSink implements MTSSink {
 	}
 
 	@Override
-	public void discontinuity() {
-		eachUnchecked(MTSSink::discontinuity);
+	public void discontinuity(Discontinuity discontinuity) {
+		eachUnchecked(sink -> sink.discontinuity(discontinuity));
 	}
 
 	@Override

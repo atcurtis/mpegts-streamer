@@ -103,6 +103,36 @@ public class HLSSinkEndToEndTest {
 	}
 
 	@Test
+	public void seamlessSpliceIsNotMarkedWhenAllowed(@TempDir Path seamless) throws Exception {
+		File asset = new File(HLSSinkEndToEndTest.class.getResource("/two_programs_h264_aac.ts").toURI());
+		HLSSink sink = HLSSink.builder()
+				.outputDir(seamless)
+				.segmentDuration(Duration.ofSeconds(2))
+				.playlistSize(20)
+				.maxSeamlessGap(Duration.ofSeconds(1))
+				.variant(1, 1_500_000, 640, 360)
+				.variant(2, 400_000, 320, 180)
+				.subtitles("en", "English")
+				.build();
+		MTSSource source = ProgMTSSource.builder()
+				.addSource(MTSSources.from(asset))
+				.addSource(MTSSources.from(asset))
+				.setFixContinuity(true)
+				.build();
+		Streamer streamer = Streamer.builder().setSource(source).setSink(sink).setClock(new FakeOutputClock(0)).build();
+		streamer.stream();
+		streamer.join();
+		sink.close();
+		for (String playlist : List.of("out_0.m3u8", "out_1.m3u8", "subs.m3u8")) {
+			String text = Files.readString(seamless.resolve(playlist));
+			assertFalse(text.contains("#EXT-X-DISCONTINUITY\n"), playlist + ":\n" + text);
+			assertTrue(text.endsWith("#EXT-X-ENDLIST\n"), playlist);
+		}
+		assertEquals(Files.readString(seamless.resolve("out_0.m3u8")).replace("out_0_", "out_1_"),
+				Files.readString(seamless.resolve("out_1.m3u8")));
+	}
+
+	@Test
 	public void variantsHaveIdenticalBoundaries() throws Exception {
 		assertEquals(read("out_0.m3u8").replace("out_0_", "out_1_"), read("out_1.m3u8"));
 	}

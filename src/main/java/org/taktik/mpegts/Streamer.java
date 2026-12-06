@@ -12,6 +12,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.Maps;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.taktik.mpegts.sinks.Discontinuity;
 import org.taktik.mpegts.sinks.MTSSink;
 import org.taktik.mpegts.sources.MTSSource;
 
@@ -128,7 +129,7 @@ public class Streamer {
 
 	private void internalStream() {
 		long packetCount = 0;
-		long reanchorsSeen = -1;
+		long anchorsSeen = 0;
 		while (!streamingShouldStop) {
 			MTSPacket packet;
 			// Wait briefly rather than spin when the buffer is empty.
@@ -168,11 +169,12 @@ public class Streamer {
 				if (streamingShouldStop) {
 					break;
 				}
-				if (retimer.reanchorCount() != reanchorsSeen) {
-					// The first packet, and the first after each re-anchor, starts a new timeline.
-					reanchorsSeen = retimer.reanchorCount();
+				if (retimer.anchorCount() != anchorsSeen) {
+					// The clocks were anchored: the first time, or again after a discontinuity.
+					anchorsSeen = retimer.anchorCount();
+					Long gap = retimer.lastAnchorGapTicks();
 					try {
-						sink.discontinuity();
+						sink.discontinuity(gap == null ? Discontinuity.BREAK : new Discontinuity(Duration.ofNanos(gap * 1000 / 27)));
 					} catch (RuntimeException e) {
 						log.error("Error notifying sink of a discontinuity", e);
 					}

@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.function.IntPredicate;
 
 import org.junit.jupiter.api.Test;
+import org.taktik.mpegts.sinks.Discontinuity;
 import org.taktik.mpegts.sinks.MTSSink;
 import org.taktik.mpegts.sources.MTSSource;
 import org.taktik.mpegts.sources.MTSSources;
@@ -208,7 +209,7 @@ public class StreamerTimingTest {
 		private int discontinuities;
 
 		@Override
-		public void discontinuity() {
+		public void discontinuity(Discontinuity discontinuity) {
 			discontinuities++;
 		}
 
@@ -384,9 +385,12 @@ public class StreamerTimingTest {
 			events.add("start");
 		}
 
+		final List<Discontinuity> discontinuities = new ArrayList<>();
+
 		@Override
-		public void discontinuity() {
+		public void discontinuity(Discontinuity discontinuity) {
 			events.add("discontinuity");
+			discontinuities.add(discontinuity);
 		}
 
 		@Override
@@ -432,10 +436,31 @@ public class StreamerTimingTest {
 		assertTrue(!sink.startedAt.isBefore(before) && !sink.startedAt.isAfter(java.time.Instant.now()));
 	}
 
+	private static boolean timed(byte[] p) {
+		return TestPackets.readPcr(p) != null || TestPackets.readPts(p) != null;
+	}
+
+	/** Checks that the discontinuity came just before the first timed packet at or after {@code from}. */
+	private static void assertBeforeFirstTimedPacket(RecordingSink sink, int from, int at) {
+		assertTrue(at >= from, "discontinuity at " + at + ", before " + from);
+		assertTrue(timed(sink.sent.get(at)), "the packet after the discontinuity has a timestamp");
+		for (int i = from; i < at; i++) {
+			assertTrue(!timed(sink.sent.get(i)), "packet " + i + " has a timestamp but came before the discontinuity");
+		}
+	}
+
 	@Test
-	public void sinkHearsEveryReanchorBeforeTheNextPacket() throws Exception {
+	public void sinkHearsEveryReanchorBeforeTheNextTimedPacket() throws Exception {
 		RecordingSink sink = record(splice(), null, new FakeOutputClock(0));
-		assertEquals(List.of(0, PACKETS_PER_COPY), sink.discontinuitiesBefore());
+		List<Integer> before = sink.discontinuitiesBefore();
+		assertEquals(2, before.size(), "start-up and the splice: " + before);
+		assertBeforeFirstTimedPacket(sink, 0, before.get(0));
+		assertBeforeFirstTimedPacket(sink, PACKETS_PER_COPY, before.get(1));
+		assertEquals(Discontinuity.BREAK, sink.discontinuities.get(0), "nothing to follow on from at the start");
+		Duration gap = sink.discontinuities.get(1).timestampGap();
+		// The sample's audio runs about 0.46 s past its video, and its last audio PES is short but
+		// counted as a full 120 ms: the splice leaves video a gap of about 0.53 s.
+		assertTrue(gap != null && gap.toMillis() >= 450 && gap.toMillis() <= 600, "gap at the splice: " + gap);
 	}
 
 	@Test
@@ -443,7 +468,7 @@ public class StreamerTimingTest {
 		RecordingSink sink = record(withGap(), Duration.ofMillis(200), new FakeOutputClock(0));
 		List<Integer> before = sink.discontinuitiesBefore();
 		assertEquals(2, before.size(), "start-up and the re-anchor after the gap: " + before);
-		assertEquals(0, before.get(0));
+		assertBeforeFirstTimedPacket(sink, 0, before.get(0));
 		// Packets before the gap keep their indices; the re-anchor happens at the first PCR after it.
 		int reanchor = before.get(1);
 		assertTrue(reanchor >= GAP_FROM, "re-anchored at " + reanchor);
