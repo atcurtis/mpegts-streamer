@@ -54,7 +54,8 @@ import org.taktik.mpegts.StreamTypes;
  * marks it has, nor until every receiving programme's clock has re-based and every programme's first
  * frame has been read (or the line has run on a second without them). At an audio jump the
  * programme's audio is held until its next PES, which then plays at the end of the audio sent before
- * the jump; the audio input's source-start flags are not passed on.
+ * the jump; the audio input's source-start flags are not passed on. An audio packet whose adaptation
+ * field is malformed is dropped, with the rest of its PES.
  *
  * <p>Table changes on either input are followed. Every PAT re-matches the programmes by position; a
  * video programme the PAT drops gets no more audio. The audio streams of a programme are identified by
@@ -870,7 +871,14 @@ public class ReDubSource implements MTSSource {
 			long shift27 = videoClock.toSource(audioClock.toElapsed(0));
 			int pid = pmts.audioPid(receiver, entry.stream, used());
 			int cc = counters.getOrDefault(pid, 0);
-			out.add(ReDubPackets.audioCopy(packet, pid, cc, Math.floorDiv(shift27, 300)));
+			MTSPacket copy = ReDubPackets.audioCopy(packet, pid, cc, Math.floorDiv(shift27, 300));
+			if (copy == null) {
+				// A malformed adaptation field: the packet, and the rest of its PES, are dropped.
+				warnOnce("Dropped an audio packet with a malformed adaptation field, and the rest of its PES");
+				started.remove(key);
+				return;
+			}
+			out.add(copy);
 			counters.put(pid, (cc + 1) & 0x0f);
 		}
 	}

@@ -48,6 +48,26 @@ public class ReDubPacketsTest {
 		assertFalse(out.getAdaptationField().isPcrFlag());
 	}
 
+	/**
+	 * An adaptation field whose length can't hold the PCR its flag announces, or runs past the packet:
+	 * where the payload starts is unknown, so no copy is made.
+	 */
+	@Test
+	public void audioCopyRefusesAMalformedAdaptationField() {
+		for (int length : new int[] {1, 6, 184, 255}) {
+			byte[] b = TestPackets.bytes(TestPackets.pcrWithPes(0x101, 27_000_000, 90_000, null));
+			b[4] = (byte) length;
+			MTSPacket in = new MTSPacket(java.nio.ByteBuffer.wrap(b));
+			assertNull(ReDubPackets.audioCopy(in, 0x1E00, 1, 10), "adaptation_field_length " + length);
+			assertArrayEquals(b, TestPackets.bytes(in));
+		}
+		byte[] noPcr = TestPackets.bytes(TestPackets.pes(0x101, 90_000, null));
+		noPcr[3] = (byte) ((noPcr[3] & 0xcf) | 0x30); // an adaptation field, then the payload
+		noPcr[4] = (byte) 200;
+		noPcr[5] = 0;
+		assertNull(ReDubPackets.audioCopy(new MTSPacket(java.nio.ByteBuffer.wrap(noPcr)), 0x1E00, 1, 10));
+	}
+
 	@Test
 	public void audioCopyIsNeverASourceStart() {
 		MTSPacket in = TestPackets.pes(0x101, 90_000, null);

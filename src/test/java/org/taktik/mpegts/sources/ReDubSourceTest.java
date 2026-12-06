@@ -767,6 +767,50 @@ public class ReDubSourceTest {
 		}
 	}
 
+	/**
+	 * One audio packet, in the middle of a PES, has an adaptation field with a PCR flag, running past the
+	 * packet's end.
+	 * It and the rest of its PES are dropped, once warned about; the audio plays on from the next PES.
+	 */
+	@Test
+	public void malformedAudioPacketIsDropped() throws Exception {
+		List<MTSPacket> packets = new ArrayList<>(drain(ReDubStreams.audio(1, 60, AUDIO_PCR)));
+		List<Integer> starts = pesStarts(packets, 0x101);
+		int bad = starts.get(5) + 1;
+		assertEquals(0x101, packets.get(bad).getPid());
+		assertNull(TestPackets.readPts(packets.get(bad)));
+		byte[] b = TestPackets.bytes(packets.get(bad));
+		b[3] = (byte) ((b[3] & 0xcf) | 0x30);
+		b[4] = (byte) 200;
+		b[5] = 0x10; // and a PCR flag
+		packets.set(bad, new MTSPacket(ByteBuffer.wrap(b)));
+		List<MTSPacket> out = drain(ReDubStreams.video(1, 50), copies(packets));
+		List<MTSPacket> audio = onPid(out, audioPids(out, 1).get(0));
+		assertCcsRun(audio);
+		List<Long> pts = ptsOn(out, audioPids(out, 1).get(0));
+		assertTrue(pts.size() > 7, "PES sent: " + pts.size());
+		// PES 5 is cut short: its start went out, the rest didn't. PES 6 went out whole.
+		List<MTSPacket> input = onPid(packets, 0x101);
+		assertTrue(countBetween(input, 5) > 1);
+		assertEquals(0, countBetween(audio, 5));
+		assertEquals(countBetween(input, 6), countBetween(audio, 6));
+		assertEquals(1, warnings().stream().filter(w -> w.contains("malformed")).count(), warnings().toString());
+	}
+
+	/** How many of {@code audio}'s packets follow PES start {@code k}, up to the next PES start. */
+	private static int countBetween(List<MTSPacket> audio, int k) {
+		int seen = -1;
+		int count = 0;
+		for (MTSPacket p : audio) {
+			if (TestPackets.readPts(p) != null) {
+				seen++;
+			} else if (seen == k) {
+				count++;
+			}
+		}
+		return count;
+	}
+
 	@Test
 	public void audioJumpIsAbsorbed() throws Exception {
 		List<MTSPacket> out = drain(ReDubStreams.video(1, 100), looped(ReDubStreams.audio(1, 20, AUDIO_PCR), 2));
