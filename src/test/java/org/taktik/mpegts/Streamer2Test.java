@@ -23,10 +23,10 @@ public class Streamer2Test {
 				.setTtl(1)
 				.build()) {
 
-			MTSSource ts1 = HTTPMTSSource.builder().setURI("https://ott.dolby.com/OnDelKits/DDP/Dolby_Digital_Plus_Online_Delivery_Kit_v1.4.1/Test_Signals/muxed_streams/MPEG2TS/Example/ChID_voices_1280x720p_25fps_h264_6ch_256kbps_ddp.ts").build();
-			//MTSSource ts1 = HTTPMTSSource.builder().setURI("https://filesamples.com/samples/video/ts/sample_640x360.ts").build();
-			//MTSSource ts2 = HTTPMTSSource.builder().setURI("https://filesamples.com/samples/video/ts/sample_640x360.ts").build();
-			MTSSource ts2 = HTTPMTSSource.builder().setURI("https://ott.dolby.com/OnDelKits/DDP/Dolby_Digital_Plus_Online_Delivery_Kit_v1.4.1/Test_Signals/muxed_streams/MPEG2TS/Example/ChID_voices_1280x720p_25fps_h264_6ch_256kbps_ddp.ts").build();
+			MTSSource ts1 = URIMTSSource.builder().setURI("https://ott.dolby.com/OnDelKits/DDP/Dolby_Digital_Plus_Online_Delivery_Kit_v1.4.1/Test_Signals/muxed_streams/MPEG2TS/Example/ChID_voices_1280x720p_25fps_h264_6ch_256kbps_ddp.ts").build();
+			//MTSSource ts1 = URIMTSSource.builder().setURI("https://filesamples.com/samples/video/ts/sample_640x360.ts").build();
+			//MTSSource ts2 = URIMTSSource.builder().setURI("https://filesamples.com/samples/video/ts/sample_640x360.ts").build();
+			MTSSource ts2 = URIMTSSource.builder().setURI("https://ott.dolby.com/OnDelKits/DDP/Dolby_Digital_Plus_Online_Delivery_Kit_v1.4.1/Test_Signals/muxed_streams/MPEG2TS/Example/ChID_voices_1280x720p_25fps_h264_6ch_256kbps_ddp.ts").build();
 
 			// media132, media133 --> ok
 			// media133, media132 --> ok

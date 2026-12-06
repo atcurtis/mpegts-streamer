@@ -4,6 +4,7 @@ package org.taktik.mpegts.sources;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.channels.ByteChannel;
 import java.nio.channels.FileChannel;
 import java.nio.channels.SeekableByteChannel;
@@ -51,6 +52,20 @@ public class MTSSources {
 				.build();
 	}
 
+	/** Reads a {@code file:} or HTTP(S) URI: see {@link URIMTSSource}. */
+	public static ResettableMTSSource from(URI uri) throws IOException {
+		return URIMTSSource.builder()
+				.setURI(uri)
+				.build();
+	}
+
+	public static ResettableMTSSource from(URI uri, int bufferSize) throws IOException {
+		return URIMTSSource.builder()
+				.setURI(uri)
+				.setBufferSize(bufferSize)
+				.build();
+	}
+
 	public static MTSSource from(InputStream inputStream) throws IOException {
 		return InputStreamMTSSource.builder()
 				.setInputStream(inputStream)
@@ -68,6 +83,16 @@ public class MTSSources {
 				.setSource(source)
 				.setMaxLoops(maxLoops)
 				.build();
+	}
+
+	/** A programme of sources: see {@link ProgMTSSource}. */
+	public static ProgMTSSource.ProgMTSSourceBuilder program() {
+		return ProgMTSSource.builder();
+	}
+
+	/** A source with no packets: see {@link NullMTSSource}. */
+	public static ResettableMTSSource nullSource() {
+		return NullMTSSource.INSTANCE;
 	}
 
 }
