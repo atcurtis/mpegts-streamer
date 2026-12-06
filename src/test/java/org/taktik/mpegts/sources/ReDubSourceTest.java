@@ -1098,6 +1098,41 @@ public class ReDubSourceTest {
 	}
 
 	/**
+	 * The audio splices from one programme to two, the second file's audio leading its PCR by less
+	 * (0.2 s, not 0.7 s). Video programme 2 changes source, from its copy of audio programme 1 to audio
+	 * programme 2; its soundtrack must carry on from where its audio ended, not go back. Run with the
+	 * source start on the PAT; on a packet before it; and with programme 2's first PCR before
+	 * programme 1's first audio (the PAT and two PMTs are the first 3 packets).
+	 */
+	@Test
+	public void rematchedProgrammeCarriesOnFromItsAudioEnd() throws Exception {
+		assertRematchCarriesOn(ReDubStreams.audio(2, 40, AUDIO_PCR, 18_000, 0));
+		List<MTSPacket> second = drain(ReDubStreams.audio(2, 40, AUDIO_PCR, 18_000, 0));
+		MTSPacket pcr = second.stream().filter(p -> TestPackets.readPcr(p) != null).findFirst().orElseThrow();
+		List<MTSPacket> markFirst = new ArrayList<>(List.of(pcr));
+		second.stream().filter(p -> p != pcr).forEach(markFirst::add);
+		assertRematchCarriesOn(copies(markFirst));
+		// Programme 2's first PCR comes before programme 1's first audio, as in two_programs_h264_aac.ts.
+		MTSPacket pcr2 = second.stream().filter(p -> p.getPid() == ReDubStreams.videoPid(1)).findFirst().orElseThrow();
+		List<MTSPacket> pcr2First = new ArrayList<>(second.subList(0, 3));
+		pcr2First.add(pcr2);
+		second.subList(3, second.size()).stream().filter(p -> p != pcr2).forEach(pcr2First::add);
+		assertRematchCarriesOn(copies(pcr2First));
+	}
+
+	private void assertRematchCarriesOn(MTSSource next) throws Exception {
+		List<MTSPacket> out = drain(ReDubStreams.video(2, 100), spliced(ReDubStreams.audio(1, 20, AUDIO_PCR), next));
+		List<Integer> pids = audioPids(out, 2);
+		for (int pid : pids) {
+			List<Long> pts = ptsOn(out, pid);
+			int loopPes = ptsOn(drain(ReDubStreams.audio(1, 20, AUDIO_PCR)), 0x101).size();
+			assertTrue(pts.size() > loopPes + 1, "PES sent: " + pts.size());
+			assertPesStepsRun(pts);
+			assertCcsRun(onPid(out, pid));
+		}
+	}
+
+	/**
 	 * The audio splices from one programme to two: video programme 2 now gets audio programme 2, on the
 	 * same PID, its counters unbroken, and carrying on within a second of its picture.
 	 */

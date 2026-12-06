@@ -99,6 +99,11 @@ public class ReDubSource implements MTSSource {
 	private Map<ReDubClock, Long> rebasing;
 	/** Per audio stream (programme << 32 | position): where its audio read so far ends. */
 	private Map<Long, AudioEnd> audioEnds;
+	/**
+	 * Audio programmes that became a video programme's partner after the start, in place of another, and
+	 * the elapsed time their first PES must start at: the end of the audio that programme had.
+	 */
+	private Map<Integer, Long> pendingStart;
 	/** The PIDs the video input used as of the last video packet sent: new audio PIDs avoid them. */
 	private BitSet usedSent;
 	/** The last video PMT sent per PMT PID, rewritten again when the audio side or a PID changes. */
@@ -128,6 +133,7 @@ public class ReDubSource implements MTSSource {
 		audioFlagged = new HashSet<>();
 		rebasing = new HashMap<>();
 		audioEnds = new HashMap<>();
+		pendingStart = new HashMap<>();
 		usedSent = null;
 		videoPmtSent = new HashMap<>();
 		pmtSent = new HashMap<>();
@@ -421,9 +427,26 @@ public class ReDubSource implements MTSSource {
 		Entry entry = new Entry(packet);
 		int pid = packet.getPid();
 		Map<Integer, Integer> pcrPidsBefore = audio.pcrPidsByPosition();
+		// An audio PAT can change which audio programme each video programme gets: note where each
+		// one's audio ends before it does.
+		int[] partnersBefore = null;
+		long[] endsBefore = null;
+		if (ready && pid == 0) {
+			partnersBefore = new int[video.programmes.size()];
+			for (int r = 0; r < partnersBefore.length; r++) {
+				partnersBefore[r] = audioPartner(r);
+			}
+			endsBefore = new long[audio.programmes.size()];
+			for (int q = 0; q < endsBefore.length; q++) {
+				endsBefore[q] = programmeEnd(q);
+			}
+		}
 		audio.readPsi(packet, entry);
 		if (entry.tables) {
 			audioPcrPidsMoved(pcrPidsBefore);
+			if (partnersBefore != null) {
+				partnersChanged(partnersBefore, endsBefore);
+			}
 		}
 		if (packet.isSourceStart() && !audio.clocks.isEmpty()) {
 			// A jump on every clock, absorbed: the flag is not passed on.
@@ -442,7 +465,7 @@ public class ReDubSource implements MTSSource {
 			if (kind == ReDubClock.Pcr.JUMP && !rebased) {
 				audioJump(clock);
 			}
-			if (ready && !clock.anchored() && !rebasing.containsKey(clock) && isUsed(clock)) {
+			if (ready && !clock.anchored() && !rebasing.containsKey(clock) && isUsed(clock) && !hasPendingStart(clock)) {
 				// A programme newly matched after the start (or a clock never aligned): its audio goes out
 				// as far ahead of its play time as in the audio input.
 				clock.anchor(pcr, audioElapsed());
@@ -465,10 +488,15 @@ public class ReDubSource implements MTSSource {
 					audio.firsts.putIfAbsent(stream[0], entry);
 				}
 				Long at = rebasing.get(clock);
+				if (at == null && !clock.anchored()) {
+					at = pendingStart.get(stream[0]);
+				}
 				if (at != null && !receivers(stream[0]).isEmpty()) {
-					// The programme's first PES after the jump starts where its audio before it ended.
+					// The programme's first PES after the jump (or since it became a partner) starts where the
+					// audio before it ended.
 					clock.anchor(entry.ts27, at);
 					rebasing.remove(clock);
+					pendingStart.remove(stream[0]);
 				}
 			} else if (entry.timed) {
 				end.more(packet);
@@ -479,6 +507,56 @@ public class ReDubSource implements MTSSource {
 
 	private static long streamKey(int programme, int stream) {
 		return ((long) programme << 32) | stream;
+	}
+
+	/** Whether an audio programme on {@code clock} is to start where its receivers' audio ended. */
+	private boolean hasPendingStart(ReDubClock clock) {
+		for (int p : audioProgrammesOn(clock)) {
+			if (pendingStart.containsKey(p)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Elapsed time where audio programme {@code q}'s audio ends: its streams' end through its clock, or
+	 * the end its clock re-bases at after a jump; Long.MIN_VALUE if not known.
+	 */
+	private long programmeEnd(int q) {
+		ReDubClock clock = audio.programmeClock(q);
+		if (clock == null) {
+			return Long.MIN_VALUE;
+		}
+		if (!clock.anchored()) {
+			Long at = rebasing.get(clock);
+			return at != null ? at : Long.MIN_VALUE;
+		}
+		long end = Long.MIN_VALUE;
+		for (Map.Entry<Long, AudioEnd> e : audioEnds.entrySet()) {
+			if ((int) (e.getKey() >> 32) == q && e.getValue().end() != Long.MIN_VALUE) {
+				end = Math.max(end, clock.toElapsed(e.getValue().end()));
+			}
+		}
+		return end;
+	}
+
+	/**
+	 * The matching changed. A video programme that now gets another audio programme must hear it carry
+	 * on where its audio so far ended: that programme, if not yet on the timeline, starts there.
+	 */
+	private void partnersChanged(int[] before, long[] ends) {
+		for (int r = 0; r < Math.min(before.length, video.programmes.size()); r++) {
+			int q = before[r];
+			int p = audioPartner(r);
+			if (q < 0 || p < 0 || p == q || q >= ends.length || ends[q] == Long.MIN_VALUE) {
+				continue;
+			}
+			ReDubClock clock = audio.programmeClock(p);
+			if (clock == null || !clock.anchored()) {
+				pendingStart.merge(p, ends[q], Math::max);
+			}
+		}
 	}
 
 	/** Whether any audio programme on {@code clock} goes to a video programme. */
