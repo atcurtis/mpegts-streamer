@@ -184,8 +184,9 @@ public class ProgMTSSource extends AbstractMTSSource {
             return loops(popLastMark(), count);
         }
 
+        /** Plays the sources from {@code mark} to the last one added {@code count} times in all. */
         public ProgMTSSourceBuilder loops(String mark, int count) {
-            return loopIf(mark, loop -> loop >= count);
+            return loopIf(mark, loop -> loop < count);
         }
 
         private String popLastMark() {
@@ -237,11 +238,15 @@ public class ProgMTSSource extends AbstractMTSSource {
             return source;
         }
 
+        /**
+         * Called at the end of each pass, numbered from 1: true to go round again. The count
+         * restarts once the loop ends, so a loop inside another counts afresh on each outer pass.
+         */
         boolean testLoop() {
             if (loopTest != null && loopTest.test(loopCount++)) {
-                loopCount = 1;
                 return true;
             }
+            loopCount = 1;
             return false;
         }
 
