@@ -17,6 +17,7 @@ public class MTSPacket extends PacketSupport {
 
 	private AdaptationField adaptationField;
 	private ByteBuffer payload;
+	private boolean sourceStart;				// First packet of a new source (in memory only, never written)
 
 	public static class AdaptationField {
 		private MTSPacket packet;
@@ -53,7 +54,7 @@ public class MTSPacket extends PacketSupport {
 
 			public void setValue(long value) {
 				base = value / 300;
-				extension = (int)value % 300;
+				extension = (int) (value % 300);
 				field.markDirty();
 			}
 
@@ -289,8 +290,9 @@ public class MTSPacket extends PacketSupport {
 			if (remaining < 0) {
 				throw new IllegalStateException("Adaptation field too big!");
 			}
+			// Stuffing bytes are 0xFF (ISO/IEC 13818-1, 2.4.3.5).
 			while (remaining-- > 0) {
-				buffer.put((byte)0);
+				buffer.put((byte) 0xFF);
 			}
 		}
 	}
@@ -324,7 +326,7 @@ public class MTSPacket extends PacketSupport {
 		}
 		buffer.rewind();
 		// First byte
-		buffer.put((byte) 0x47);
+		buffer.put(Constants.TS_MARKER);
 
 		// Bytes 2->3
 		int secondAndThirdBytes = 0;
@@ -337,7 +339,7 @@ public class MTSPacket extends PacketSupport {
 		if (transportPriority) {
 			secondAndThirdBytes |= 0x2000;
 		}
-		secondAndThirdBytes |= (pid & 0x1fff);
+		secondAndThirdBytes |= (pid & Constants.PID_MASK);
 
 		buffer.putShort((short) secondAndThirdBytes);
 
@@ -391,7 +393,7 @@ public class MTSPacket extends PacketSupport {
 		boolean transportPriority = (secondAndThirdBytes & 0x2000) != 0;
 
 		// Packet Identifier (PID)
-		int pid = secondAndThirdBytes & 0x1fff;
+		int pid = secondAndThirdBytes & Constants.PID_MASK;
 
 		// Fourth byte
 		int fourthByte = buffer.get() & 0xff;
@@ -594,6 +596,18 @@ public class MTSPacket extends PacketSupport {
 	public void setAdaptationField(AdaptationField adaptationField) {
 		this.adaptationField = adaptationField;
 		markDirty();
+	}
+
+	/**
+	 * Returns true if this is the first packet of a new source in a spliced stream.
+	 * The flag is held in memory only and is never written to the stream.
+	 */
+	public boolean isSourceStart() {
+		return sourceStart;
+	}
+
+	public void setSourceStart(boolean sourceStart) {
+		this.sourceStart = sourceStart;
 	}
 
 	public ByteBuffer getPayload() {

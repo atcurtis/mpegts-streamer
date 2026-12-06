@@ -1,130 +1,141 @@
 package org.taktik.mpegts;
 
-import org.jcodec.common.io.NIOUtils;
-
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * This class is part of JCodec ( www.jcodec.org ) This software is distributed
- * under FreeBSD License
+ * A PMT (program map table) section: the PCR PID and elementary streams of one program.
  *
- * Represents PMT ( Program Map Table ) of the MPEG Transport stream
- *
- * This section contains information about streams of an individual program, a
- * program usually contains two or more streams, such as video, audio, text,
- * etc..
- *
- * @author The JCodec project
- *
+ * <p>Descriptor lengths are read as unsigned bytes, so descriptors of up to 255 bytes are kept whole.
+ * {@link #parse} does not check the CRC: {@link SectionAssembler} does, before a section gets here.
  */
 public class PMTSection extends PSISection {
+	public static final int TABLE_ID = 0x02;
 
-	private int pcrPid;
-//	private Tag[] tags;
-//	private PMTStream[] streams;
-
-	public PMTSection(PSISection psi, int pcrPid) {//, Tag[] tags, PMTStream[] streams) {
-		super(psi);
-		this.pcrPid = pcrPid;
-//		this.tags = tags;
-//		this.streams = streams;
+	/** A descriptor: its tag and its bytes, without the tag and length. */
+	public record Descriptor(int tag, byte[] data) {
 	}
 
+	/** One elementary stream of the program. */
+	public static final class PMTStream {
+		private final int streamTypeTag;
+		private final int pid;
+		private final List<Descriptor> descriptors;
+
+		public PMTStream(int streamTypeTag, int pid, List<Descriptor> descriptors) {
+			this.streamTypeTag = streamTypeTag;
+			this.pid = pid;
+			this.descriptors = List.copyOf(descriptors);
+		}
+
+		/** The {@code stream_type} byte, e.g. {@code 0x1B} for H.264. */
+		public int getStreamTypeTag() {
+			return streamTypeTag;
+		}
+
+		public int getPid() {
+			return pid;
+		}
+
+		public List<Descriptor> getDescriptors() {
+			return descriptors;
+		}
+	}
+
+	private final int pcrPid;
+	private final List<Descriptor> programDescriptors;
+	private final PMTStream[] streams;
+
+	public PMTSection(PSISection psi, int pcrPid, List<Descriptor> programDescriptors, PMTStream[] streams) {
+		super(psi);
+		this.pcrPid = pcrPid;
+		this.programDescriptors = List.copyOf(programDescriptors);
+		this.streams = streams.clone();
+	}
+
+	public int getProgramNumber() {
+		return getSpecificId();
+	}
+
+	/** The PCR PID; {@link Constants#NULL_PID} when the program has none. */
 	public int getPcrPid() {
 		return pcrPid;
 	}
 
-//	public Tag[] getTags() {
-//		return tags;
-//	}
-//
-//	public PMTStream[] getStreams() {
-//		return streams;
-//	}
+	public List<Descriptor> getProgramDescriptors() {
+		return programDescriptors;
+	}
 
+	public PMTStream[] getStreams() {
+		return streams.clone();
+	}
+
+	/**
+	 * Parses a PMT section from {@code data}, positioned at its {@code table_id}. Bytes after the
+	 * section, such as packet stuffing, are ignored.
+	 *
+	 * @throws IllegalArgumentException if the section is not a PMT, is cut short, or its lengths do not fit
+	 */
 	public static PMTSection parse(ByteBuffer data) {
-		PSISection psi = PSISection.parse(data);
-
-		int w1 = data.getShort() & 0xffff;
-		int pcrPid = w1 & 0x1fff;
-
-		int w2 = data.getShort() & 0xffff;
-		int programInfoLength = w2 & 0xfff;
-
-//		List<Tag> tags = parseTags(NIOUtils.read(data, programInfoLength));
-//		List<PMTStream> streams = new ArrayList<PMTStream>();
-//		while (data.remaining() > 4) {
-//			int streamType = data.get() & 0xff;
-//			int wn = data.getShort() & 0xffff;
-//			int elementaryPid = wn & 0x1fff;
-//
-//
-//			int wn1 = data.getShort() & 0xffff;
-//			int esInfoLength = wn1 & 0xfff;
-//			ByteBuffer read = NIOUtils.read(data, esInfoLength);
-//			streams.add(new PMTStream(streamType, elementaryPid, MPSUtils.parseDescriptors(read)));
-//		}
-
-		return new PMTSection(psi, pcrPid);
+		if (data.remaining() < 3) {
+			throw new IllegalArgumentException("PMT section shorter than its header");
+		}
+		int start = data.position();
+		int tableId = data.get(start) & 0xff;
+		if (tableId != TABLE_ID) {
+			throw new IllegalArgumentException("Not a PMT section: table_id " + tableId);
+		}
+		int sectionLength = ((data.get(start + 1) & 0x0f) << 8) | (data.get(start + 2) & 0xff);
+		if (data.remaining() < 3 + sectionLength) {
+			throw new IllegalArgumentException("PMT section cut short: needs " + (3 + sectionLength) + " bytes, has "
+					+ data.remaining());
+		}
+		ByteBuffer section = data.slice(start, 3 + sectionLength);
+		data.position(start + 3 + sectionLength);
+		PSISection psi = PSISection.parse(section);
+		if (psi == null || sectionLength < 13) {
+			throw new IllegalArgumentException("Malformed PMT section header");
+		}
+		// PSISection.parse leaves the limit at the end of the section; the last 4 bytes are the CRC.
+		section.limit(section.limit() - 4);
+		int pcrPid = section.getShort() & Constants.PID_MASK;
+		int programInfoLength = section.getShort() & 0x0fff;
+		List<Descriptor> programDescriptors = descriptors(read(section, programInfoLength));
+		List<PMTStream> streams = new ArrayList<>();
+		while (section.hasRemaining()) {
+			if (section.remaining() < 5) {
+				throw new IllegalArgumentException("PMT stream entry cut short");
+			}
+			int streamType = section.get() & 0xff;
+			int pid = section.getShort() & Constants.PID_MASK;
+			int esInfoLength = section.getShort() & 0x0fff;
+			streams.add(new PMTStream(streamType, pid, descriptors(read(section, esInfoLength))));
+		}
+		return new PMTSection(psi, pcrPid, programDescriptors, streams.toArray(PMTStream[]::new));
 	}
 
-	static List<Tag> parseTags(ByteBuffer bb) {
-		List<Tag> tags = new ArrayList<Tag>();
-		while (bb.hasRemaining()) {
-			int tag = bb.get();
-			int tagLen = bb.get();
-			tags.add(new Tag(tag, NIOUtils.read(bb, tagLen)));
+	private static ByteBuffer read(ByteBuffer buffer, int length) {
+		if (length > buffer.remaining()) {
+			throw new IllegalArgumentException("PMT descriptor loop of " + length + " bytes overruns the section");
 		}
-		return tags;
+		ByteBuffer part = buffer.slice(buffer.position(), length);
+		buffer.position(buffer.position() + length);
+		return part;
 	}
 
-	public static class Tag {
-		private int tag;
-		private ByteBuffer content;
-
-		public Tag(int tag, ByteBuffer content) {
-			this.tag = tag;
-			this.content = content;
+	private static List<Descriptor> descriptors(ByteBuffer loop) {
+		List<Descriptor> descriptors = new ArrayList<>();
+		while (loop.hasRemaining()) {
+			if (loop.remaining() < 2) {
+				throw new IllegalArgumentException("PMT descriptor cut short");
+			}
+			int tag = loop.get() & 0xff;
+			int length = loop.get() & 0xff;
+			byte[] bytes = new byte[length];
+			read(loop, length).get(bytes);
+			descriptors.add(new Descriptor(tag, bytes));
 		}
-
-		public int getTag() {
-			return tag;
-		}
-
-		public ByteBuffer getContent() {
-			return content;
-		}
+		return descriptors;
 	}
-
-//	public static class PMTStream {
-//		private int streamTypeTag;
-//		private int pid;
-//		private List<MPEGMediaDescriptor> descriptors;
-//		private StreamType streamType;
-//
-//		public PMTStream(int streamTypeTag, int pid, List<MPEGMediaDescriptor> descriptors) {
-//			this.streamTypeTag = streamTypeTag;
-//			this.pid = pid;
-//			this.descriptors = descriptors;
-//			this.streamType = StreamType.fromTag(streamTypeTag);
-//		}
-//
-//		public int getStreamTypeTag() {
-//			return streamTypeTag;
-//		}
-//
-//		public StreamType getStreamType() {
-//			return streamType;
-//		}
-//
-//		public int getPid() {
-//			return pid;
-//		}
-//
-//		public List<MPEGMediaDescriptor> getDesctiptors() {
-//			return descriptors;
-//		}
-//	}
 }

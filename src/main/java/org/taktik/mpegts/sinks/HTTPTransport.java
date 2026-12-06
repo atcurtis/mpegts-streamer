@@ -1,7 +1,6 @@
 package org.taktik.mpegts.sinks;
 
 import com.google.common.base.Preconditions;
-import org.jcodec.common.io.IOUtils;
 import org.taktik.mpegts.MTSPacket;
 
 import java.io.IOException;
@@ -59,7 +58,7 @@ public class HTTPTransport implements MTSSink {
                         outputStream.write(buffer.array(), buffer.arrayOffset(), buffer.limit());
                         break;
                     } catch (IOException ex) {
-                        IOUtils.closeQuietly(outputStream);
+                        closeQuietly(outputStream);
                         outputStream = null;
                     }
                 }
@@ -78,10 +77,18 @@ public class HTTPTransport implements MTSSink {
         closed = true;
 
         if (outputStream != null) {
-            IOUtils.closeQuietly(outputStream);
+            closeQuietly(outputStream);
         }
         if (connection instanceof HttpURLConnection x) {
             x.disconnect();
+        }
+    }
+
+    private static void closeQuietly(java.io.Closeable closeable) {
+        try {
+            closeable.close();
+        } catch (IOException ignored) {
+            // Already failing or closing; nothing more to do.
         }
     }
 
