@@ -93,6 +93,12 @@ final class Retimer {
 	private final long[] lastDecodeByPid = new long[Constants.PID_COUNT];
 	private Long sharedAnchor;
 	private long reanchorCount;
+	/** The latest output time any packet was scheduled for. */
+	private long lastScheduledTicks;
+	/** The reason for the discontinuity not yet followed by an anchoring, or null. */
+	private String pendingReason;
+	/** {@link #lastScheduledTicks} at that discontinuity: where the pause began. */
+	private long pausedFromTicks;
 	private static final long NONE = Long.MIN_VALUE;
 
 	Retimer(long thresholdTicks, int maxHeldPackets) {
@@ -190,6 +196,15 @@ final class Retimer {
 	 * ahead when re-anchoring. They are only read, never changed.
 	 */
 	List<Scheduled> process(MTSPacket packet, long nowTicks, Iterable<MTSPacket> upcoming) {
+		List<Scheduled> out = schedule(packet, nowTicks, upcoming);
+		for (Scheduled scheduled : out) {
+			long at = scheduled.sendAtTicks() == NO_WAIT ? nowTicks : scheduled.sendAtTicks();
+			lastScheduledTicks = Math.max(lastScheduledTicks, at);
+		}
+		return out;
+	}
+
+	private List<Scheduled> schedule(MTSPacket packet, long nowTicks, Iterable<MTSPacket> upcoming) {
 		if (packet.isSourceStart()) {
 			discontinuity("new source");
 		}
@@ -217,6 +232,7 @@ final class Retimer {
 						anchor = Math.max(anchor, plan.earliestAnchor());
 					}
 					sharedAnchor = anchor;
+					logReanchor(anchor);
 				}
 				long anchor = Math.max(sharedAnchor, plans.get(clock).earliestAnchor());
 				if (anchor != sharedAnchor) {
@@ -270,8 +286,23 @@ final class Retimer {
 		}
 	}
 
+	/** Logs the first anchoring after a discontinuity, with its reason and how long the output paused for it. */
+	private void logReanchor(long anchorTicks) {
+		if (pendingReason == null) {
+			return; // the very first anchoring, with no discontinuity before it
+		}
+		log.info("Re-anchored output timebase ({}): output paused {} ms", pendingReason,
+				Math.max(0, anchorTicks - pausedFromTicks) / 27_000);
+		pendingReason = null;
+	}
+
 	private void discontinuity(String reason) {
-		log.info("Re-anchoring output timebase: {}", reason);
+		log.debug("Output timebase discontinuity: {}", reason);
+		if (pendingReason == null) {
+			// Several discontinuities before the next anchoring count as one pause, from the first.
+			pendingReason = reason;
+			pausedFromTicks = lastScheduledTicks;
+		}
 		reanchorCount++;
 		for (Clock clock : clocksByPcrPid.values()) {
 			clock.offset = null;

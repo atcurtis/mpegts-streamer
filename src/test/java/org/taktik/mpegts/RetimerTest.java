@@ -15,8 +15,14 @@ import static org.taktik.mpegts.TestPackets.readPts;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 public class RetimerTest {
 
@@ -27,10 +33,24 @@ public class RetimerTest {
 
 	private Retimer retimer;
 
+	private final ListAppender<ILoggingEvent> logged = new ListAppender<>();
+
 	@BeforeEach
 	public void setUp() {
 		retimer = new Retimer(SECOND, 8);
 		retimer.updateProgram(4096, 256, new int[] {256, 257});
+		logged.start();
+		((Logger) LoggerFactory.getLogger(Retimer.class)).addAppender(logged);
+	}
+
+	@AfterEach
+	public void tearDown() {
+		((Logger) LoggerFactory.getLogger(Retimer.class)).detachAppender(logged);
+	}
+
+	private List<String> reanchorMessages() {
+		return logged.list.stream().map(ILoggingEvent::getFormattedMessage)
+				.filter(m -> m.startsWith("Re-anchored")).toList();
 	}
 
 	private Retimer.Scheduled only(List<Retimer.Scheduled> sent) {
@@ -221,6 +241,28 @@ public class RetimerTest {
 		Retimer.Scheduled b = only(retimer.process(pcr(512, 900_000_000), 0));
 		assertEquals(0L, readPcr(a.packet()));
 		assertEquals(0L, readPcr(b.packet()));
+	}
+
+	@Test
+	public void reanchorLogSaysHowLongTheOutputPaused() {
+		only(retimer.process(pcrWithPes(256, 0, 90_000, null), 0)); // sent at 0, PTS 1 s
+		MTSPacket splice = pcr(256, 90_000_000);
+		splice.setSourceStart(true);
+		Retimer.Scheduled s = only(retimer.process(splice, 10));
+		assertEquals(SECOND + AFTER, s.sendAtTicks());
+		assertEquals(List.of("Re-anchored output timebase (new source): output paused 1000 ms"), reanchorMessages());
+	}
+
+	@Test
+	public void reanchorIsLoggedOnceForClocksAnchoringTogether() {
+		retimer.updateProgram(4097, 512, new int[] {512});
+		only(retimer.process(pcr(256, 0), 0));
+		only(retimer.process(pcr(512, 0), 0));
+		MTSPacket splice = pcr(256, 90_000_000);
+		splice.setSourceStart(true);
+		only(retimer.process(splice, 2 * FORTY_MS));
+		only(retimer.process(pcr(512, 90_000_000), 2 * FORTY_MS));
+		assertEquals(List.of("Re-anchored output timebase (new source): output paused 80 ms"), reanchorMessages());
 	}
 
 	@Test
