@@ -22,6 +22,7 @@ import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.taktik.mpegts.Constants;
 import org.taktik.mpegts.IntArrays;
 import org.taktik.mpegts.MTSPacket;
 import org.taktik.mpegts.PATSection;
@@ -317,7 +318,7 @@ public final class HLSSink implements MTSSink {
 		}
 		ByteBuffer raw = packet.getBuffer().duplicate();
 		raw.rewind();
-		byte[] whole = new byte[188];
+		byte[] whole = new byte[Constants.MPEGTS_PACKET_SIZE];
 		raw.get(whole);
 		assembly.packets.add(whole);
 		if (assembly.needed < 0 && assembly.section.size() >= 3) {

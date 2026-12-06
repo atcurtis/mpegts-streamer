@@ -12,6 +12,7 @@ import java.util.List;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.taktik.mpegts.Constants;
 import org.taktik.mpegts.MTSPacket;
 import org.taktik.mpegts.PesTimestamps;
 
@@ -23,7 +24,6 @@ import org.taktik.mpegts.PesTimestamps;
  */
 final class VariantSegmenter {
 	private static final Logger log = LoggerFactory.getLogger(VariantSegmenter.class);
-	private static final int PACKET_SIZE = 188;
 
 	/**
 	 * A segment boundary just made: the new segment's number, its first video PTS, whether it follows
@@ -64,7 +64,6 @@ final class VariantSegmenter {
 	private boolean completedSegment;
 	private boolean warnedOverlong;
 	private long lastEndPts = -1;
-	private final ByteBuffer scratch = ByteBuffer.allocate(PACKET_SIZE);
 
 	VariantSegmenter(int index, Path dir, int programNumber, long segmentDurationTicks90k,
 			long maxSegmentDurationTicks90k, KeyFrameDetector detector, MediaPlaylist playlist,
@@ -249,7 +248,7 @@ final class VariantSegmenter {
 		ByteBuffer buffer = packet.getBuffer().duplicate();
 		buffer.rewind();
 		if (packet.getPid() == pmtPid) {
-			byte[] bytes = new byte[PACKET_SIZE];
+			byte[] bytes = new byte[Constants.MPEGTS_PACKET_SIZE];
 			buffer.get(bytes);
 			writeRaw(withCounter(bytes, pmtCounter++));
 			return;

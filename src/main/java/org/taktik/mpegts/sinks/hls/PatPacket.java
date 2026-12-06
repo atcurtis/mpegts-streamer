@@ -2,6 +2,8 @@ package org.taktik.mpegts.sinks.hls;
 
 import java.util.Arrays;
 
+import org.taktik.mpegts.Constants;
+
 /** Builds the PAT written at the start of each segment: one TS packet listing a single program. */
 final class PatPacket {
 	private PatPacket() {
@@ -9,12 +11,12 @@ final class PatPacket {
 
 	/**
 	 * @param continuityCounter only its low 4 bits are used
-	 * @return 188 bytes: PID 0, payload unit start, payload only, pointer field 0, then the section
+	 * @return one TS packet ({@link Constants#MPEGTS_PACKET_SIZE} bytes): PID 0, payload unit start, payload only, pointer field 0, then the section
 	 */
 	static byte[] build(int transportStreamId, int programNumber, int pmtPid, int continuityCounter) {
-		byte[] p = new byte[188];
+		byte[] p = new byte[Constants.MPEGTS_PACKET_SIZE];
 		Arrays.fill(p, (byte) 0xff);
-		p[0] = 0x47;
+		p[0] = Constants.TS_MARKER;
 		p[1] = 0x40;
 		p[2] = 0x00;
 		p[3] = (byte) (0x10 | (continuityCounter & 0x0f));

@@ -326,7 +326,7 @@ public class MTSPacket extends PacketSupport {
 		}
 		buffer.rewind();
 		// First byte
-		buffer.put((byte) 0x47);
+		buffer.put(Constants.TS_MARKER);
 
 		// Bytes 2->3
 		int secondAndThirdBytes = 0;
