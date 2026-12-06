@@ -1,8 +1,6 @@
 package org.taktik.mpegts.sinks.hls;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,12 +20,12 @@ import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.taktik.mpegts.Constants;
 import org.taktik.mpegts.IntArrays;
 import org.taktik.mpegts.MTSPacket;
 import org.taktik.mpegts.PATSection;
 import org.taktik.mpegts.PMTSection;
 import org.taktik.mpegts.PROGSection;
+import org.taktik.mpegts.SectionAssembler;
 import org.taktik.mpegts.sinks.MTSSink;
 import org.taktik.mpegts.sinks.VTTCue;
 
@@ -52,17 +50,6 @@ public final class HLSSink implements MTSSink {
 		}
 	}
 
-	/** A PMT section being gathered from its packets. */
-	private static final class PmtAssembly {
-		final List<byte[]> packets = new ArrayList<>();
-		final ByteArrayOutputStream section = new ByteArrayOutputStream();
-		int needed = -1;
-
-		boolean complete() {
-			return needed >= 0 && section.size() >= needed;
-		}
-	}
-
 	private final Path dir;
 	private final long segmentTicks;
 	private final long maxSegmentTicks;
@@ -82,7 +69,7 @@ public final class HLSSink implements MTSSink {
 	/** PMT PID to variant index, from the latest PAT. */
 	/** Indexed by PID: the variant whose PMT is on that PID in the latest PAT, or -1. */
 	private final int[] variantByPmtPid = IntArrays.filled(0x2000, -1);
-	private final Map<Integer, PmtAssembly> assemblies = new HashMap<>();
+	private final SectionAssembler pmtSections = new SectionAssembler();
 	/** Indices of the variants whose program the latest PAT lists. */
 	private final BitSet present = new BitSet();
 	private final BitSet warnedMissing = new BitSet();
@@ -238,7 +225,7 @@ public final class HLSSink implements MTSSink {
 			variantByPmtPid[pmtPid] = i;
 			present.set(i);
 		}
-		assemblies.keySet().removeIf(pid -> variantByPmtPid[pid] < 0);
+		pmtSections.retain(pid -> variantByPmtPid[pid] >= 0);
 	}
 
 	@Override
@@ -300,48 +287,16 @@ public final class HLSSink implements MTSSink {
 
 	/** Gathers a PMT section's packets; once whole, they go to the variant and its PIDs are set from it. */
 	private void collectPmt(int index, MTSPacket packet) {
-		if (!packet.isContainsPayload()) {
-			return;
-		}
-		ByteBuffer payload = packet.getPayload().duplicate();
-		payload.rewind();
-		byte[] bytes = new byte[payload.remaining()];
-		payload.get(bytes);
-		PmtAssembly assembly;
-		int from;
-		if (packet.isPayloadUnitStartIndicator()) {
-			assembly = new PmtAssembly();
-			assemblies.put(packet.getPid(), assembly);
-			from = 1 + (bytes[0] & 0xff);
-		} else {
-			assembly = assemblies.get(packet.getPid());
-			if (assembly == null || assembly.complete()) {
-				return;
+		for (SectionAssembler.Section section : pmtSections.accept(packet)) {
+			if ((section.data().get(0) & 0xff) != PMTSection.TABLE_ID) {
+				continue;
 			}
-			from = 0;
-		}
-		if (from < bytes.length) {
-			assembly.section.write(bytes, from, bytes.length - from);
-		}
-		ByteBuffer raw = packet.getBuffer().duplicate();
-		raw.rewind();
-		byte[] whole = new byte[Constants.MPEGTS_PACKET_SIZE];
-		raw.get(whole);
-		assembly.packets.add(whole);
-		if (assembly.needed < 0 && assembly.section.size() >= 3) {
-			byte[] head = assembly.section.toByteArray();
-			assembly.needed = 3 + (((head[1] & 0x0f) << 8) | (head[2] & 0xff));
-		}
-		if (!assembly.complete()) {
-			return;
-		}
-		assemblies.remove(packet.getPid());
-		segmenters.get(index).setPmtPackets(assembly.packets);
-		try {
-			ByteBuffer section = ByteBuffer.wrap(assembly.section.toByteArray(), 0, assembly.needed);
-			applyPmt(index, packet.getPid(), PMTSection.parse(section));
-		} catch (RuntimeException e) {
-			log.warn("Ignoring a malformed PMT on PID {}: {}", packet.getPid(), e.toString());
+			segmenters.get(index).setPmtPackets(section.packets());
+			try {
+				applyPmt(index, packet.getPid(), PMTSection.parse(section.data().duplicate()));
+			} catch (RuntimeException e) {
+				log.warn("Ignoring a malformed PMT on PID {}: {}", packet.getPid(), e.toString());
+			}
 		}
 	}
 

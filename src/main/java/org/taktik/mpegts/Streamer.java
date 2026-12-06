@@ -30,6 +30,7 @@ public class Streamer {
 	private volatile boolean streamingShouldStop;
 
 	private PATSection patSection;
+	private SectionAssembler sections = new SectionAssembler();
 	private TreeMap<Integer,PMTSection> pmtSection;
 
 	private final OutputClock clock;
@@ -55,6 +56,7 @@ public class Streamer {
 	public void stream() {
 		buffer = new ArrayBlockingQueue<>(bufferSize);
 		patSection = null;
+		sections = new SectionAssembler();
 		pmtSection = Maps.newTreeMap();
 		endOfSourceReached = false;
 		streamingShouldStop = false;
@@ -164,40 +166,39 @@ public class Streamer {
 		log.info("Sent {} MPEG-TS packets", packetCount);
 	}
 
-	/** Parses PAT and PMT packets, and keeps the retimer's program map in step with them. */
+	/**
+	 * Parses the PAT and PMTs, put together from however many packets they span, and keeps the
+	 * retimer's program map in step with them.
+	 */
 	private void readProgramTables(MTSPacket packet) {
-		if (!packet.isPayloadUnitStartIndicator() || !packet.isContainsPayload()) {
+		int pid = packet.getPid();
+		if (pid != 0 && (patSection == null || !patSection.containsProgram(pid))) {
 			return;
 		}
-		int pid = packet.getPid();
-		try {
-			if (pid == 0) {
-				ByteBuffer payload = packet.getPayload().duplicate();
-				payload.rewind();
-				int pointer = payload.get() & 0xff;
-				payload.position(payload.position() + pointer);
-				PATSection pat = PATSection.parsePAT(payload);
-				patSection = pat;
-				pmtSection.keySet().removeIf(pmtPid -> !pat.containsProgram(pmtPid));
-				retimer.retainPrograms(pat.getProgramPids());
-				notifyPatSection(packet, pat);
-			} else if (patSection != null && patSection.containsProgram(pid)) {
-				ByteBuffer payload = packet.getPayload().duplicate();
-				payload.rewind();
-				int pointer = payload.get() & 0xff;
-				payload.position(payload.position() + pointer);
-				PMTSection pmt = PMTSection.parse(payload);
-				pmtSection.put(pid, pmt);
-				PMTSection.PMTStream[] streams = pmt.getStreams();
-				int[] esPids = new int[streams.length];
-				for (int i = 0; i < streams.length; i++) {
-					esPids[i] = streams[i].getPid();
+		for (SectionAssembler.Section section : sections.accept(packet)) {
+			int tableId = section.data().get(0) & 0xff;
+			try {
+				if (pid == 0 && tableId == 0x00) {
+					PATSection pat = PATSection.parsePAT(section.data().duplicate());
+					patSection = pat;
+					pmtSection.keySet().removeIf(pmtPid -> !pat.containsProgram(pmtPid));
+					sections.retain(p -> p == 0 || pat.containsProgram(p));
+					retimer.retainPrograms(pat.getProgramPids());
+					notifyPatSection(packet, pat);
+				} else if (pid != 0 && tableId == PMTSection.TABLE_ID) {
+					PMTSection pmt = PMTSection.parse(section.data().duplicate());
+					pmtSection.put(pid, pmt);
+					PMTSection.PMTStream[] streams = pmt.getStreams();
+					int[] esPids = new int[streams.length];
+					for (int i = 0; i < streams.length; i++) {
+						esPids[i] = streams[i].getPid();
+					}
+					retimer.updateProgram(pid, pmt.getPcrPid(), esPids);
+					notifyPmtSection(packet, pmt);
 				}
-				retimer.updateProgram(pid, pmt.getPcrPid(), esPids);
-				notifyPmtSection(packet, pmt);
+			} catch (RuntimeException e) {
+				log.warn("Ignoring malformed PSI section on PID {}; keeping the previous tables", pid, e);
 			}
-		} catch (RuntimeException e) {
-			log.warn("Ignoring malformed PSI section on PID {}; keeping the previous tables", pid, e);
 		}
 	}
 

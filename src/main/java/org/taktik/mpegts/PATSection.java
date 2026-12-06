@@ -22,6 +22,9 @@ public class PATSection extends PSISection {
 
     public static PATSection parsePAT(ByteBuffer data) {
         PSISection psi = PSISection.parse(data);
+        if (psi == null || psi.getTableId() != 0x00) {
+            throw new IllegalArgumentException("Not a valid PAT section");
+        }
         ArrayList<Integer> networkPids = new ArrayList<>();
         ArrayList<PROGSection> programs = new ArrayList<>();
 

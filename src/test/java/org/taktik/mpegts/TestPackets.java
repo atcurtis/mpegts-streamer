@@ -1,8 +1,10 @@
 package org.taktik.mpegts;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.List;
 
 /** Builds synthetic 188-byte TS packets and reads PCR, PTS and DTS back from their serialized bytes. */
 public final class TestPackets {
@@ -64,6 +66,108 @@ public final class TestPackets {
 		p[6] = (byte) 0xb0;
 		p[7] = 0x0d;
 		return new MTSPacket(ByteBuffer.wrap(p));
+	}
+
+	/** Splits a section (table_id onwards, CRC appended here) into TS packets on {@code pid}: pointer_field 0, CC from 0. */
+	public static List<MTSPacket> psiPackets(int pid, byte[] sectionNoCrc) {
+		byte[] section = withCrc(sectionNoCrc);
+		List<MTSPacket> packets = new ArrayList<>();
+		int offset = 0;
+		for (int cc = 0; offset < section.length; cc++) {
+			byte[] p = new byte[188];
+			Arrays.fill(p, (byte) 0xff);
+			p[0] = 0x47;
+			p[1] = (byte) ((cc == 0 ? 0x40 : 0) | ((pid >> 8) & 0x1f));
+			p[2] = (byte) pid;
+			p[3] = (byte) (0x10 | (cc & 0x0f));
+			int start = 4;
+			if (cc == 0) {
+				p[4] = 0; // pointer_field
+				start = 5;
+			}
+			int n = Math.min(188 - start, section.length - offset);
+			System.arraycopy(section, offset, p, start, n);
+			offset += n;
+			packets.add(new MTSPacket(ByteBuffer.wrap(p)));
+		}
+		return packets;
+	}
+
+	public static byte[] patSection(int... programAndPmtPid) {
+		int entries = programAndPmtPid.length / 2;
+		int sectionLength = 5 + 4 * entries + 4;
+		byte[] s = new byte[3 + sectionLength - 4];
+		s[0] = 0x00;
+		s[1] = (byte) (0xb0 | (sectionLength >> 8));
+		s[2] = (byte) sectionLength;
+		s[3] = 0x00;
+		s[4] = 0x01; // transport_stream_id 1
+		s[5] = (byte) 0xc1;
+		for (int i = 0; i < entries; i++) {
+			int o = 8 + 4 * i;
+			s[o] = (byte) (programAndPmtPid[2 * i] >> 8);
+			s[o + 1] = (byte) programAndPmtPid[2 * i];
+			s[o + 2] = (byte) (0xe0 | (programAndPmtPid[2 * i + 1] >> 8));
+			s[o + 3] = (byte) programAndPmtPid[2 * i + 1];
+		}
+		return s;
+	}
+
+	/** A PMT with H.264 video (PCR on it) and AAC audio, and {@code infoBytes} of program-level descriptor. */
+	public static byte[] pmtSection(int programNumber, int videoPid, int audioPid, int infoBytes) {
+		int programInfoLength = infoBytes == 0 ? 0 : infoBytes + 2;
+		int sectionLength = 9 + programInfoLength + 2 * 5 + 4;
+		byte[] s = new byte[3 + sectionLength - 4];
+		s[0] = 0x02;
+		s[1] = (byte) (0xb0 | (sectionLength >> 8));
+		s[2] = (byte) sectionLength;
+		s[3] = (byte) (programNumber >> 8);
+		s[4] = (byte) programNumber;
+		s[5] = (byte) 0xc1;
+		s[8] = (byte) (0xe0 | (videoPid >> 8));
+		s[9] = (byte) videoPid;
+		s[10] = (byte) (0xf0 | (programInfoLength >> 8));
+		s[11] = (byte) programInfoLength;
+		int o = 12;
+		if (infoBytes > 0) {
+			s[o] = (byte) 0xc0; // a private descriptor, to make the section long
+			s[o + 1] = (byte) infoBytes;
+			Arrays.fill(s, o + 2, o + 2 + infoBytes, (byte) 0x5a);
+			o += programInfoLength;
+		}
+		int[][] streams = {{0x1b, videoPid}, {0x0f, audioPid}};
+		for (int[] stream : streams) {
+			s[o] = (byte) stream[0];
+			s[o + 1] = (byte) (0xe0 | (stream[1] >> 8));
+			s[o + 2] = (byte) stream[1];
+			s[o + 3] = (byte) 0xf0;
+			s[o + 4] = 0;
+			o += 5;
+		}
+		return s;
+	}
+
+	/** The section with its CRC-32/MPEG-2 appended. */
+	public static byte[] withCrc(byte[] sectionNoCrc) {
+		byte[] section = Arrays.copyOf(sectionNoCrc, sectionNoCrc.length + 4);
+		int crc = crc32Mpeg2(sectionNoCrc);
+		section[section.length - 4] = (byte) (crc >>> 24);
+		section[section.length - 3] = (byte) (crc >>> 16);
+		section[section.length - 2] = (byte) (crc >>> 8);
+		section[section.length - 1] = (byte) crc;
+		return section;
+	}
+
+	/** CRC-32/MPEG-2, bit by bit: independent of the table-driven one under test. */
+	private static int crc32Mpeg2(byte[] data) {
+		int crc = 0xffffffff;
+		for (byte b : data) {
+			crc ^= (b & 0xff) << 24;
+			for (int i = 0; i < 8; i++) {
+				crc = (crc & 0x80000000) != 0 ? (crc << 1) ^ 0x04c11db7 : crc << 1;
+			}
+		}
+		return crc;
 	}
 
 	/** A packet continuing a PES: no PCR, no unit start. */
