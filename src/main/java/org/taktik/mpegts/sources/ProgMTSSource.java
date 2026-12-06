@@ -6,8 +6,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.taktik.mpegts.MTSPacket;
 
+import java.io.File;
+import java.io.IOException;
+import java.net.URI;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.IntPredicate;
 
 public class ProgMTSSource extends AbstractMTSSource {
@@ -21,6 +25,8 @@ public class ProgMTSSource extends AbstractMTSSource {
     private boolean closeCurrentSource;
     // The next packet returned is the first of a source.
     private boolean atSourceStart = true;
+    // The current source has just been switched to, and its task, if any, has yet to run.
+    private boolean entering = true;
 
     protected ProgMTSSource(boolean fixContinuity, Collection<Prog> sources) {
         Preconditions.checkArgument(sources.size() > 0, "Multisource must at least contain one source");
@@ -44,6 +50,10 @@ public class ProgMTSSource extends AbstractMTSSource {
     protected MTSPacket nextPacketInternal() throws Exception {
         if (currentSource == null) {
             return null;
+        }
+        if (entering) {
+            entering = false;
+            currentSource.enter(idx);
         }
         MTSPacket tsPacket = currentSource.source().nextPacket();
         if (tsPacket != null) {
@@ -74,6 +84,7 @@ public class ProgMTSSource extends AbstractMTSSource {
 
     private synchronized void nextSource() {
         atSourceStart = true;
+        entering = true;
         if (closeCurrentSource) {
             try {
                 currentSource.source().close();
@@ -106,7 +117,8 @@ public class ProgMTSSource extends AbstractMTSSource {
             }
         }
         if (idx < sources.size()) {
-            log.info("Switched to source #{}", idx);
+            String name = sources.get(idx).name();
+            log.info("Switched to source #{}{}", idx, name != null ? " (" + name + ")" : "");
         }
     }
 
@@ -116,6 +128,9 @@ public class ProgMTSSource extends AbstractMTSSource {
 
     public static class ProgMTSSourceBuilder {
         private final List<MTSSource> sources = Lists.newArrayList();
+        private final List<String> names = Lists.newArrayList();
+        private final List<Runnable> tasks = Lists.newArrayList();
+        private final List<MTSBuffer> buffers = Lists.newArrayList();
         private final List<String> marks = Lists.newArrayList();
         private final List<String> dests = Lists.newArrayList();
         private final List<IntPredicate> tests = Lists.newArrayList();
@@ -135,7 +150,14 @@ public class ProgMTSSource extends AbstractMTSSource {
         }
 
         public ProgMTSSourceBuilder addSource(MTSSource source) {
-            sources.add(source);
+            return addSource(null, source);
+        }
+
+        /** Adds {@code source}, named {@code name} in the log. */
+        public ProgMTSSourceBuilder addSource(String name, MTSSource source) {
+            sources.add(Objects.requireNonNull(source, "source"));
+            names.add(name);
+            tasks.add(null);
             marks.add(nextMark);
             dests.add(null);
             tests.add(null);
@@ -143,6 +165,40 @@ public class ProgMTSSource extends AbstractMTSSource {
                 lastMark.add(nextMark);
             }
             nextMark = null;
+            return this;
+        }
+
+        public ProgMTSSourceBuilder addSource(File file) throws IOException {
+            return addSource(file.getPath(), MTSSources.from(file));
+        }
+
+        /** Adds a {@code file:} or HTTP(S) URI: see {@link URIMTSSource}. */
+        public ProgMTSSourceBuilder addSource(URI uri) throws IOException {
+            return addSource(uri.toString(), MTSSources.from(uri));
+        }
+
+        /**
+         * Runs {@code task} each time playback gets to this point. It runs on the thread reading this
+         * source, which is ahead of the output by the {@code Streamer}'s buffer. A task that throws is
+         * logged and playback carries on.
+         */
+        public ProgMTSSourceBuilder thenRun(Runnable task) {
+            Objects.requireNonNull(task, "task");
+            addSource("task", MTSSources.nullSource());
+            tasks.set(tasks.size() - 1, task);
+            return this;
+        }
+
+        /**
+         * Reads the last source added ahead, up to {@code limit} packets, in an {@link MTSBuffer}.
+         * Reading ahead starts when the programme is built.
+         */
+        public ProgMTSSourceBuilder buffer(int limit) {
+            Preconditions.checkState(!sources.isEmpty(), "no source to buffer");
+            int last = sources.size() - 1;
+            MTSBuffer buffer = MTSBuffer.builder().source(sources.get(last)).limit(limit).build();
+            sources.set(last, buffer);
+            buffers.add(buffer);
             return this;
         }
 
@@ -215,8 +271,9 @@ public class ProgMTSSource extends AbstractMTSSource {
                     }
                 }
 
-                progList.add(new Prog(sources.get(index), tests.get(index), mark));
+                progList.add(new Prog(sources.get(index), names.get(index), tasks.get(index), tests.get(index), mark));
             }
+            buffers.forEach(MTSBuffer::start);
 
             return new ProgMTSSource(fixContinuity, progList);
         }
@@ -224,18 +281,37 @@ public class ProgMTSSource extends AbstractMTSSource {
 
     private static class Prog {
         private final MTSSource source;
+        private final String name;
+        private final Runnable task;
         private final IntPredicate loopTest;
         private final int loopTo;
         private int loopCount = 1;
 
-        private Prog(MTSSource source, IntPredicate loopTest, int loopTo) {
+        private Prog(MTSSource source, String name, Runnable task, IntPredicate loopTest, int loopTo) {
             this.source = source;
+            this.name = name;
+            this.task = task;
             this.loopTest = loopTest;
             this.loopTo = loopTo;
         }
 
         MTSSource source() {
             return source;
+        }
+
+        String name() {
+            return name;
+        }
+
+        /** Playback has got to this source: runs its task, if it has one. */
+        void enter(int index) {
+            if (task != null) {
+                try {
+                    task.run();
+                } catch (RuntimeException e) {
+                    log.error("Task at source #{} failed", index, e);
+                }
+            }
         }
 
         /**

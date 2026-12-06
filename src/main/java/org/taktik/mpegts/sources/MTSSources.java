@@ -85,6 +85,11 @@ public class MTSSources {
 				.build();
 	}
 
+	/** A programme of sources: see {@link ProgMTSSource}. */
+	public static ProgMTSSource.ProgMTSSourceBuilder program() {
+		return ProgMTSSource.builder();
+	}
+
 	/** A source with no packets: see {@link NullMTSSource}. */
 	public static ResettableMTSSource nullSource() {
 		return NullMTSSource.INSTANCE;
