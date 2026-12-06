@@ -64,9 +64,13 @@ re-muxing and no external process.
 
 ## Constraints
 
-- Java 25, no new dependencies.
-  - CRC-32/MPEG-2 for the generated PAT is written by hand. `java.util.zip.CRC32`
-    is a different CRC.
+- Java 25, no new dependencies. jcodec has since been removed: the PAT and PMT
+  are parsed by the project's own `PATSection` and `PMTSection`.
+  - CRC-32/MPEG-2 is written by hand (`org.taktik.mpegts.Crc32Mpeg2`). It is used
+    to write the generated PAT and to check every incoming PAT and PMT section.
+    `java.util.zip.CRC32` is a different CRC.
+  - PID-sized tables and the null PID use `Constants.PID_COUNT`, `PID_MASK` and
+    `NULL_PID`.
   - `VTTCue` is brought over from `wip` unchanged.
 - The sink is an `MTSSink`. `Streamer` calls `send()` from its streaming thread
   at each packet's send time, so writes happen in real time.
@@ -125,6 +129,14 @@ re-muxing and no external process.
 - The sink reads the PAT and the PMTs it receives through
   `notifyPatSection`/`notifyPmtSection`, which `Streamer` already calls. These
   give each declared program's PMT PID and elementary stream PIDs.
+  - `Streamer` puts each section back together with `SectionAssembler` before
+    parsing it, so a PAT or PMT spanning several packets is read whole, and only
+    calls the sink once the section is complete.
+  - `SectionAssembler` drops a section whose CRC does not check out. The previous
+    tables then stay in force.
+  - `notifyPmtSection` takes `org.taktik.mpegts.PMTSection` (it took jcodec's).
+    There are no downstream users of `MTSSink`, so the change is not
+    compatibility-managed.
 - The video PID is the first stream whose stream type is a video type. Key frames
   are detected on it.
 - Packets on PIDs of programs that weren't declared, and SI tables other than PAT
@@ -132,9 +144,9 @@ re-muxing and no external process.
 - A declared program missing from the PAT logs a warning once, and that variant is
   left out of the master playlist *(builder's call)*. The master playlist is
   written once every variant that is present has completed its first segment.
-- Each variant keeps the raw bytes of its program's most recent PMT packet(s).
-  These are written at the start of each segment, and the PMT packets in the
-  stream are also copied as they arrive.
+- Each variant keeps the raw bytes of its program's most recent PMT packet(s),
+  as collected by its own `SectionAssembler`. These are written at the start of
+  each segment, and the PMT packets in the stream are also copied as they arrive.
 
 ### Key frames
 
@@ -202,8 +214,10 @@ re-muxing and no external process.
   `retainedSegments` segments have been completed. Players that loaded an older
   playlist can still fetch it.
 - **I/O errors** are logged and do not stop the streamer. The affected segment is
-  abandoned and its sequence number is not reused. The variant restarts at its next
-  key frame with `#EXT-X-DISCONTINUITY` *(builder's call)*.
+  abandoned and its sequence number is not reused. The variant keeps its cut
+  schedule: the next segment starts at the key frame where it would have started
+  anyway, with `#EXT-X-DISCONTINUITY`, so its numbers and boundaries stay in step
+  with the other variants *(user's call)*.
 
 ### Media playlist format
 
@@ -283,7 +297,11 @@ X-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000
 
 - On start, if `out_0.m3u8` exists in the output directory, the sink reads the
   highest media sequence number from each variant playlist and from the subtitle
-  playlist. Numbering continues from there.
+  playlist. Every variant then continues from the highest of the variants'
+  numbers, so segment file names stay aligned across variants *(user's call)*.
+  A variant whose playlist is missing or unreadable starts afresh at that shared
+  number. Files a restart leaves behind are not cleaned up: the output is on a
+  memory filesystem, cleared on reboot.
 - The first new segment is tagged `#EXT-X-DISCONTINUITY`, and the old segments
   stay listed until they leave the window. Players connected across a restart
   keep going.
@@ -293,6 +311,8 @@ X-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000
 
 - **Unit tests (no real time; synthetic packets from `TestPackets`):**
   - The CRC-32/MPEG-2 and the generated PAT match a PAT from the test file.
+  - PSI sections spanning several packets, sharing a packet, or failing their
+    CRC are assembled or dropped correctly (`SectionAssemblerTest`).
   - Cuts in variant 0 happen only at key frames, at or after the target
     duration.
   - Variant 1 cuts at its first key frame at or after variant 0's cut time.

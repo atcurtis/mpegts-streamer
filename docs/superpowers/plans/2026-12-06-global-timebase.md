@@ -6,7 +6,7 @@
 
 **Architecture:** A new `Retimer` holds the per-program offsets and the rules for discontinuities. It is pure logic: packet plus current clock in, scheduled packets out, no sleeping. `Streamer` parses PAT/PMT as today, feeds the program map and every packet to `Retimer`, sleeps on an injectable `OutputClock` until each packet's send time, then sends it. `ContinuityFixer` shrinks to the continuity-counter fix. The splicing sources mark each new source's first packet.
 
-**Tech Stack:** Java 25, Maven, JUnit Jupiter 6.0.3, Surefire 3.5.4, slf4j, Guava, jcodec 0.2.5 (`PMTSection`).
+**Tech Stack:** Java 25, Maven, JUnit Jupiter 6.0.3, Surefire 3.5.4, slf4j, Guava, jcodec 0.2.5 (`PMTSection`). jcodec has since been removed; `PMTSection` is now `org.taktik.mpegts.PMTSection`.
 
 **Spec:** `docs/superpowers/specs/2026-12-06-global-timebase-design.md`
 
