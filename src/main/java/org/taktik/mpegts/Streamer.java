@@ -1,6 +1,7 @@
 package org.taktik.mpegts;
 
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -31,13 +32,20 @@ public class Streamer {
 	private PATSection patSection;
 	private TreeMap<Integer,PMTSection> pmtSection;
 
+	private final OutputClock clock;
+	private final long discontinuityThresholdTicks;
+	private Retimer retimer;
+	private long startNanos;
+
 	private Thread bufferingThread;
 	private Thread streamingThread;
 
-	private Streamer(MTSSource source, MTSSink sink, int bufferSize) {
+	private Streamer(MTSSource source, MTSSink sink, int bufferSize, OutputClock clock, Duration discontinuityThreshold) {
 		this.source = source;
 		this.sink = sink;
 		this.bufferSize = bufferSize;
+		this.clock = clock;
+		this.discontinuityThresholdTicks = discontinuityThreshold.toNanos() * 27 / 1000;
 	}
 
 	public void stream() {
@@ -46,6 +54,8 @@ public class Streamer {
 		pmtSection = Maps.newTreeMap();
 		endOfSourceReached = false;
 		streamingShouldStop = false;
+		retimer = new Retimer(discontinuityThresholdTicks, bufferSize);
+		startNanos = clock.nanoTime();
 		log.info("PreBuffering {} packets", bufferSize);
 		try {
 			preBuffer();
@@ -84,32 +94,9 @@ public class Streamer {
 
 
 	private void internalStream() {
-		boolean resetState = false;
-		MTSPacket packet;
 		long packetCount = 0;
-		long pcrCount = 0;
-		//long pcrPidPacketCount = 0;
-		Long firstPcrValue = null;
-		Long firstPcrTime = null;
-		//Long firstPcrPacketCount = null;
-		Long lastPcrValue = null;
-		Long lastPcrTime = null;
-		//Long lastPcrPacketCount = null;
-		Long averageSleep = null;
 		while (!streamingShouldStop) {
-			if (resetState) {
-				pcrCount = 0;
-				firstPcrValue = null;
-				firstPcrTime = null;
-				lastPcrValue = null;
-				lastPcrTime = null;
-				averageSleep = null;
-				resetState = false;
-			}
-
-			// Initialize time to sleep
-			long sleepNanos = 0;
-
+			MTSPacket packet;
 			// Wait briefly rather than spin when the buffer is empty.
 			try {
 				packet = buffer.poll(POLL_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -129,142 +116,74 @@ public class Streamer {
 				}
 			}
 
-			int pid = packet.getPid();
-			boolean changed = false;
+			readProgramTables(packet);
 
-			if (pid == 0 && packet.isPayloadUnitStartIndicator()) {
-				ByteBuffer payload = packet.getPayload();
+			for (Retimer.Scheduled scheduled : retimer.process(packet, ticksNow())) {
+				if (scheduled.sendAtTicks() != Retimer.NO_WAIT) {
+					sleepUntil(scheduled.sendAtTicks());
+				}
+				try {
+					sink.send(scheduled.packet());
+				} catch (Exception e) {
+					log.error("Error sending packet to sink", e);
+				}
+				packetCount++;
+			}
+		}
+		log.info("Sent {} MPEG-TS packets", packetCount);
+	}
+
+	/** Parses PAT and PMT packets, and keeps the retimer's program map in step with them. */
+	private void readProgramTables(MTSPacket packet) {
+		if (!packet.isPayloadUnitStartIndicator() || !packet.isContainsPayload()) {
+			return;
+		}
+		int pid = packet.getPid();
+		try {
+			if (pid == 0) {
+				ByteBuffer payload = packet.getPayload().duplicate();
 				payload.rewind();
 				int pointer = payload.get() & 0xff;
 				payload.position(payload.position() + pointer);
-				patSection = PATSection.parsePAT(payload);
-				for (Integer pmtPid : pmtSection.keySet()) {
-					if (patSection != null && pmtPid != null && !patSection.containsProgram(pmtPid)) {
-						pmtSection.remove(pmtPid);
-			//			changed = true;
-					}
+				PATSection pat = PATSection.parsePAT(payload);
+				patSection = pat;
+				pmtSection.keySet().removeIf(pmtPid -> !pat.containsProgram(pmtPid));
+				retimer.retainPrograms(pat.getProgramPids());
+				notifyPatSection(packet, pat);
+			} else if (patSection != null && patSection.containsProgram(pid)) {
+				ByteBuffer payload = packet.getPayload().duplicate();
+				payload.rewind();
+				int pointer = payload.get() & 0xff;
+				payload.position(payload.position() + pointer);
+				PMTSection pmt = PMTSection.parsePMT(payload);
+				pmtSection.put(pid, pmt);
+				PMTSection.PMTStream[] streams = pmt.getStreams();
+				int[] esPids = new int[streams.length];
+				for (int i = 0; i < streams.length; i++) {
+					esPids[i] = streams[i].getPid();
 				}
-				notifyPatSection(packet, patSection);
+				retimer.updateProgram(pid, pmt.getPcrPid(), esPids);
+				notifyPmtSection(packet, pmt);
 			}
-
-			if (pid != 0 && patSection!=null) {
-				PROGSection prog;
-				if ((prog = patSection.getProgramByPID(pid)) != null) {
-					if (packet.isPayloadUnitStartIndicator()) {
-						ByteBuffer payload = packet.getPayload();
-						payload.rewind();
-						int pointer = payload.get() & 0xff;
-						payload.position(payload.position() + pointer);
-						PMTSection pmt = PMTSection.parsePMT(payload);
-						pmtSection.put(pid, pmt);
-			//			changed = true;
-						notifyPmtSection(packet, pmt);
-					}
-				}
-			}
-
-			//if (changed) {
-			//	notifyProgramChangeListener(patSection, pmtSection);
-			//}
-
-			// Check PID matches PCR PID
-			if (true) {//mtsPacket.pid == pmt.getPcrPid()) {
-				//pcrPidPacketCount++;
-
-				if (averageSleep != null) {
-					sleepNanos = averageSleep;
-				} else {
-//						if (pcrPidPacketCount < 2) {
-//							if (pcrPidPacketCount % 10 == 0) {
-//								sleepNanos = 15;
-//							}
-//						}
-				}
-			}
-
-			// Check for PCR
-			if (packet.getAdaptationField() != null) {
-				if (packet.getAdaptationField().getPcr() != null) {
-					if (packet.getPid() == getPCRPid()) {
-						if (!packet.getAdaptationField().isDiscontinuityIndicator()) {
-							// Get PCR and current nano time
-							long pcrValue = packet.getAdaptationField().getPcr().getValue();
-							long pcrTime = System.nanoTime();
-							pcrCount++;
-
-							// Compute sleepNanosOrig
-							Long sleepNanosOrig = null;
-							if (firstPcrValue == null || firstPcrTime == null) {
-								firstPcrValue = pcrValue;
-								firstPcrTime = pcrTime;
-								//firstPcrPacketCount = pcrPidPacketCount;
-							} else if (pcrValue > firstPcrValue) {
-								sleepNanosOrig = (((pcrValue - firstPcrValue) * 1000) / 27) - (pcrTime - firstPcrTime);
-							}
-
-							// Compute sleepNanosPrevious
-							Long sleepNanosPrevious = null;
-							if (lastPcrValue != null && lastPcrTime != null) {
-								if (pcrValue <= lastPcrValue) {
-									log.warn("PCR discontinuity ! {}", packet.getPid());
-									resetState = true;
-								} else {
-									sleepNanosPrevious = (((pcrValue - lastPcrValue) * 1000) / 27) - (pcrTime - lastPcrTime);
-								}
-							}
-							log.atDebug().log("pcrValue={}, lastPcrValue={}, sleepNanosPrevious={}, sleepNanosOrig={}",
-									pcrValue, lastPcrValue, sleepNanosPrevious, sleepNanosOrig);
-
-							// Set sleep time based on PCR if possible
-							if (sleepNanosPrevious != null) {
-								// Safety : We should never have to wait more than 100ms
-								if (sleepNanosPrevious > 100000000) {
-									log.warn("PCR sleep ignored, too high !");
-									resetState = true;
-								} else {
-									sleepNanos = sleepNanosPrevious;
-//										averageSleep = sleepNanosPrevious / (pcrPidPacketCount - lastPcrPacketCount - 1);
-								}
-							}
-
-							// Set lastPcrValue/lastPcrTime
-							lastPcrValue = pcrValue;
-							lastPcrTime = pcrTime + sleepNanos;
-							//lastPcrPacketCount = pcrPidPacketCount;
-						} else {
-							log.warn("Skipped PCR - Discontinuity indicator");
-						}
-					} else {
-						log.debug("Skipped PCR - PID does not match");
-					}
-				}
-			}
-
-			// Sleep if needed
-			if (sleepNanos > 0) {
-				log.atTrace().setMessage("Sleeping {} millis, {} nanos")
-						.addArgument(sleepNanos / 1000000)
-						.addArgument(sleepNanos % 1000000)
-						.log();
-				try {
-					Thread.sleep(sleepNanos / 1000000, (int) (sleepNanos % 1000000));
-				} catch (InterruptedException e) {
-					log.warn("Streaming sleep interrupted!");
-				}
-			}
-
-			// Stream packet
-			// System.out.println("Streaming packet #" + packetCount + ", PID=" + mtsPacket.getPid() + ", pcrCount=" + pcrCount + ", continuityCounter=" + mtsPacket.getContinuityCounter());
-
-			try {
-				sink.send(packet);
-			} catch (Exception e) {
-				log.error("Error sending packet to sink", e);
-			}
-
-			packetCount++;
+		} catch (RuntimeException e) {
+			log.warn("Ignoring malformed PSI section on PID {}; keeping the previous tables", pid, e);
 		}
-		log.info("Sent {} MPEG-TS packets", packetCount);
+	}
+
+	/** The output clock: 27 MHz ticks since {@link #stream()} was called. */
+	private long ticksNow() {
+		return (clock.nanoTime() - startNanos) * 27 / 1000;
+	}
+
+	private void sleepUntil(long ticks) {
+		long remaining;
+		while (!streamingShouldStop && (remaining = ticks - ticksNow()) > 0) {
+			try {
+				clock.sleepNanos((remaining * 1000 + 26) / 27);
+			} catch (InterruptedException e) {
+				log.warn("Streaming sleep interrupted!");
+			}
+		}
 	}
 
 	protected void notifyPmtSection(MTSPacket packet, PMTSection pmtSection) {
@@ -313,14 +232,6 @@ public class Streamer {
 		}
 	}
 
-	private int getPCRPid() {
-		if ((!pmtSection.isEmpty())) {
-			// TODO change this
-			return pmtSection.values().iterator().next().getPcrPid();
-		}
-		return -1;
-	}
-
 	public static StreamerBuilder builder() {
 		return new StreamerBuilder();
 	}
@@ -329,6 +240,8 @@ public class Streamer {
 		private MTSSink sink;
 		private MTSSource source;
 		private int bufferSize;
+		private OutputClock clock = OutputClock.system();
+		private Duration discontinuityThreshold = Duration.ofSeconds(1);
 
 		public StreamerBuilder() {
 			setBufferSize(1000);
@@ -349,10 +262,28 @@ public class Streamer {
 			return this;
 		}
 
+		/**
+		 * Sets how far a source's PCR may jump forward, or how far the output may fall behind
+		 * real time, before the output timebase is re-anchored. Shorter jumps are treated as
+		 * missing packets and waited out. Defaults to 1 second.
+		 */
+		public StreamerBuilder setDiscontinuityThreshold(Duration discontinuityThreshold) {
+			Preconditions.checkArgument(discontinuityThreshold != null && !discontinuityThreshold.isNegative(),
+					"discontinuity threshold must not be negative");
+			this.discontinuityThreshold = discontinuityThreshold;
+			return this;
+		}
+
+		/** Replaces the clock, for tests. */
+		StreamerBuilder setClock(OutputClock clock) {
+			this.clock = Preconditions.checkNotNull(clock);
+			return this;
+		}
+
 		public Streamer build() {
 			Preconditions.checkNotNull(sink);
 			Preconditions.checkNotNull(source);
-			return new Streamer(source, sink, bufferSize);
+			return new Streamer(source, sink, bufferSize, clock, discontinuityThreshold);
 		}
 	}
 }

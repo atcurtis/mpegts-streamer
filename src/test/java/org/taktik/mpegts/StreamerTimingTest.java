@@ -1,0 +1,213 @@
+package org.taktik.mpegts;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.File;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.IntPredicate;
+
+import org.junit.jupiter.api.Test;
+import org.taktik.mpegts.sinks.MTSSink;
+import org.taktik.mpegts.sources.MTSSource;
+import org.taktik.mpegts.sources.MTSSources;
+import org.taktik.mpegts.sources.ProgMTSSource;
+
+/** Runs {@link Streamer} on a fake clock and checks the timestamps it sends against that clock. */
+public class StreamerTimingTest {
+
+	private static final int PACKETS_PER_COPY = 16216;
+	private static final int GAP_FROM = 4000;
+	private static final int GAP_TO = 4100;
+
+	/** A packet as sent, with the output clock (27 MHz ticks) at the moment it was sent. */
+	private record Sent(long ticks, byte[] bytes, Long sourcePcr) {
+	}
+
+	/** Wraps a source: skips some packets, can corrupt the first, and records each packet's source PCR. */
+	private static final class TestSource implements MTSSource {
+		private final MTSSource inner;
+		private final IntPredicate skip;
+		private final boolean corruptFirstPat;
+		final List<Long> sourcePcrs = new ArrayList<>();
+		private int index;
+
+		TestSource(MTSSource inner, IntPredicate skip, boolean corruptFirstPat) {
+			this.inner = inner;
+			this.skip = skip;
+			this.corruptFirstPat = corruptFirstPat;
+		}
+
+		@Override
+		public MTSPacket nextPacket() throws Exception {
+			MTSPacket packet;
+			do {
+				packet = inner.nextPacket();
+			} while (packet != null && skip.test(index++));
+			if (packet == null) {
+				return null;
+			}
+			if (corruptFirstPat && sourcePcrs.isEmpty() && packet.getPid() == 0) {
+				// pointer_field 0, table_id 0, then a section_length of 0, which is invalid.
+				packet.getPayload().put(2, (byte) 0xb0).put(3, (byte) 0x00);
+			}
+			sourcePcrs.add(TestPackets.readPcr(packet));
+			return packet;
+		}
+
+		@Override
+		public void close() throws Exception {
+			inner.close();
+		}
+	}
+
+	private static final class CollectingSink implements MTSSink {
+		private final FakeOutputClock clock;
+		final List<byte[]> bytes = new ArrayList<>();
+		final List<Long> ticks = new ArrayList<>();
+
+		CollectingSink(FakeOutputClock clock) {
+			this.clock = clock;
+		}
+
+		@Override
+		public void send(MTSPacket packet) {
+			ticks.add(clock.nanoTime() * 27 / 1000);
+			bytes.add(TestPackets.bytes(packet));
+		}
+
+		@Override
+		public void close() {
+		}
+	}
+
+	private File sample() throws Exception {
+		return new File(getClass().getResource("/file_example_MP4_480_1_5MG.ts").toURI());
+	}
+
+	private List<Sent> run(TestSource source, Duration threshold) throws Exception {
+		FakeOutputClock clock = new FakeOutputClock(0);
+		CollectingSink sink = new CollectingSink(clock);
+		Streamer.StreamerBuilder builder = Streamer.builder().setSource(source).setSink(sink).setClock(clock);
+		if (threshold != null) {
+			builder.setDiscontinuityThreshold(threshold);
+		}
+		Streamer streamer = builder.build();
+		streamer.stream();
+		streamer.join();
+		assertEquals(source.sourcePcrs.size(), sink.bytes.size(), "every packet read is sent");
+		List<Sent> sent = new ArrayList<>();
+		for (int i = 0; i < sink.bytes.size(); i++) {
+			sent.add(new Sent(sink.ticks.get(i), sink.bytes.get(i), source.sourcePcrs.get(i)));
+		}
+		return sent;
+	}
+
+	private TestSource splice() throws Exception {
+		return new TestSource(ProgMTSSource.builder()
+				.addSource(MTSSources.from(sample()))
+				.addSource(MTSSources.from(sample()))
+				.setFixContinuity(false)
+				.build(), i -> false, false);
+	}
+
+	private TestSource withGap() throws Exception {
+		return new TestSource(MTSSources.from(sample()), i -> i >= GAP_FROM && i <= GAP_TO, false);
+	}
+
+	@Test
+	public void pcrMatchesClockWhenSent() throws Exception {
+		int pcrs = 0;
+		for (Sent s : run(splice(), null)) {
+			Long pcr = TestPackets.readPcr(s.bytes());
+			if (pcr != null) {
+				pcrs++;
+				assertTrue(Math.abs(pcr - s.ticks()) <= 27, "PCR " + pcr + " sent at " + s.ticks());
+			}
+		}
+		assertTrue(pcrs > 100);
+	}
+
+	@Test
+	public void timestampsNeverGoBackwardsAcrossSplice() throws Exception {
+		Map<Integer, Long> lastDecode = new HashMap<>();
+		for (Sent s : run(splice(), null)) {
+			Long pts = TestPackets.readPts(s.bytes());
+			if (pts == null) {
+				continue;
+			}
+			Long dts = TestPackets.readDts(s.bytes());
+			long decode = dts != null ? dts : pts;
+			int pid = TestPackets.pid(s.bytes());
+			Long last = lastDecode.put(pid, decode);
+			if (last != null) {
+				assertTrue(decode > last, "PID " + pid + ": decode time went from " + last + " to " + decode);
+			}
+		}
+	}
+
+	@Test
+	public void spliceWaitsForLatestTimestamp() throws Exception {
+		List<Sent> sent = run(splice(), null);
+		long latest = 0;
+		for (int i = 0; i < PACKETS_PER_COPY; i++) {
+			Long pts = TestPackets.readPts(sent.get(i).bytes());
+			if (pts != null) {
+				latest = Math.max(latest, pts * 300);
+			}
+		}
+		for (int i = PACKETS_PER_COPY; i < sent.size(); i++) {
+			Long pcr = TestPackets.readPcr(sent.get(i).bytes());
+			if (pcr != null) {
+				assertTrue(pcr >= latest, "first PCR after splice " + pcr + " is before latest PTS " + latest);
+				return;
+			}
+		}
+		throw new AssertionError("no PCR after the splice");
+	}
+
+	/** Output PCR minus source PCR for each PCR packet, in order. */
+	private static List<Long> offsets(List<Sent> sent) {
+		List<Long> offsets = new ArrayList<>();
+		for (Sent s : sent) {
+			Long pcr = TestPackets.readPcr(s.bytes());
+			if (pcr != null) {
+				offsets.add(pcr - s.sourcePcr());
+			}
+		}
+		return offsets;
+	}
+
+	@Test
+	public void missingPacketsKeepTiming() throws Exception {
+		List<Sent> sent = run(withGap(), null);
+		for (Sent s : sent) {
+			Long pcr = TestPackets.readPcr(s.bytes());
+			if (pcr != null) {
+				assertTrue(Math.abs(pcr - s.ticks()) <= 27);
+			}
+		}
+		List<Long> offsets = offsets(sent);
+		assertEquals(1, offsets.stream().distinct().count(), "one offset throughout: " + offsets.stream().distinct().toList());
+	}
+
+	@Test
+	public void thresholdIsConfigurable() throws Exception {
+		// PCRs in the sample are 100 ms apart, and the gap removes about 300 ms.
+		List<Long> offsets = offsets(run(withGap(), Duration.ofMillis(200)));
+		assertEquals(2, offsets.stream().distinct().count(), "re-anchored once: " + offsets.stream().distinct().toList());
+		assertNotEquals(offsets.get(0), offsets.get(offsets.size() - 1));
+	}
+
+	@Test
+	public void malformedPsiDoesNotStopStreaming() throws Exception {
+		TestSource source = new TestSource(MTSSources.from(sample()), i -> false, true);
+		List<Sent> sent = run(source, null);
+		assertEquals(PACKETS_PER_COPY, sent.size());
+	}
+}
