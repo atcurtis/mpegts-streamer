@@ -70,4 +70,9 @@ public class MTSSources {
 				.build();
 	}
 
+	/** A source with no packets: see {@link NullMTSSource}. */
+	public static ResettableMTSSource nullSource() {
+		return NullMTSSource.INSTANCE;
+	}
+
 }
