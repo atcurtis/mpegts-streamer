@@ -60,6 +60,9 @@ public class ProgMTSSource extends AbstractMTSSource {
             if (atSourceStart) {
                 tsPacket.setSourceStart(true);
                 atSourceStart = false;
+            } else if (tsPacket.isSourceStart() && fixContinuity) {
+                // A splice inside the source, such as an interrupt: counters start afresh there too.
+                continuityFixer.nextSource();
             }
             if (fixContinuity) {
                 continuityFixer.fixContinuity(tsPacket);
