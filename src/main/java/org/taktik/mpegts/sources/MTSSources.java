@@ -90,7 +90,6 @@ public class MTSSources {
 		return ProgMTSSource.builder();
 	}
 
-	/** A source with no packets: see {@link NullMTSSource}. */
 	/** The first variant of an on-demand HLS stream, from a master or media playlist. */
 	public static HLSMTSSource hls(URI uri) throws IOException {
 		return HLSMTSSource.builder().uri(uri).build();
@@ -101,6 +100,15 @@ public class MTSSources {
 		return MultiVariantHLSMTSSource.builder().uri(master).build();
 	}
 
+	/** {@code video} with its audio replaced by {@code audio}'s: see {@link ReDubSource}. */
+	public static ReDubSource reDub(MTSSource video, MTSSource audio) {
+		return ReDubSource.builder()
+				.video(video)
+				.audio(audio)
+				.build();
+	}
+
+	/** A source with no packets: see {@link NullMTSSource}. */
 	public static ResettableMTSSource nullSource() {
 		return NullMTSSource.INSTANCE;
 	}

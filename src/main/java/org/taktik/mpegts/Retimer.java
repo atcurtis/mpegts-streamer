@@ -531,78 +531,15 @@ final class Retimer {
 			return;
 		}
 		int pid = packet.getPid();
-		ByteBuffer payload = packet.getPayload();
-		int from = 0;
 		if (PesTimestamps.isPesStart(packet)) {
-			adtsByPid[pid] = null;
-			lastAdtsPtsByPid[pid] = NONE;
-			if (!PesTimestamps.hasPts(payload)) {
-				return;
-			}
-			from = 9 + (payload.get(8) & 0xff);
-			if (from + 2 > payload.limit() || !AdtsCounter.isSync(payload.get(from), payload.get(from + 1))) {
-				return;
-			}
-			adtsByPid[pid] = new AdtsCounter();
-			lastAdtsPtsByPid[pid] = PesTimestamps.read(payload, PesTimestamps.PTS_OFFSET) * 300;
+			adtsByPid[pid] = AdtsCounter.forPesStart(packet);
+			lastAdtsPtsByPid[pid] = adtsByPid[pid] == null ? NONE
+					: PesTimestamps.read(packet.getPayload(), PesTimestamps.PTS_OFFSET) * 300;
+			return;
 		}
 		AdtsCounter adts = adtsByPid[pid];
-		if (adts != null && !adts.accept(payload, from)) {
+		if (adts != null && !adts.accept(packet)) {
 			adtsByPid[pid] = null; // not ADTS after all: fall back to the PES step
-		}
-	}
-
-	/** Counts the AAC samples in a run of ADTS frames, given a packet's payload at a time. */
-	private static final class AdtsCounter {
-		private static final int[] RATES = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000,
-				11025, 8000, 7350};
-		private final byte[] header = new byte[7];
-		private int headerBytes;
-		private int skip;
-		/** Ticks of frames at an earlier sampling rate, should it change. */
-		private long earlierTicks;
-		private long samples;
-		private int rate;
-
-		static boolean isSync(byte b0, byte b1) {
-			return (b0 & 0xff) == 0xff && (b1 & 0xf6) == 0xf0;
-		}
-
-		/** The duration of the frames counted so far, in 27 MHz ticks. */
-		long ticks() {
-			return earlierTicks + (rate == 0 ? 0 : samples * 27_000_000L / rate);
-		}
-
-		/** Reads {@code payload} from {@code from}; false if what should be a frame header isn't one. */
-		boolean accept(ByteBuffer payload, int from) {
-			int i = from;
-			int end = payload.limit();
-			while (i < end) {
-				if (skip > 0) {
-					int n = Math.min(skip, end - i);
-					skip -= n;
-					i += n;
-					continue;
-				}
-				header[headerBytes++] = payload.get(i++);
-				if (headerBytes < header.length) {
-					continue;
-				}
-				headerBytes = 0;
-				int rateIndex = (header[2] >> 2) & 0xf;
-				int length = ((header[3] & 3) << 11) | ((header[4] & 0xff) << 3) | ((header[5] & 0xff) >> 5);
-				if (!isSync(header[0], header[1]) || rateIndex >= RATES.length || length < header.length) {
-					return false;
-				}
-				if (RATES[rateIndex] != rate) {
-					earlierTicks = ticks();
-					samples = 0;
-					rate = RATES[rateIndex];
-				}
-				samples += ((header[6] & 3) + 1) * 1024L;
-				skip = length - header.length;
-			}
-			return true;
 		}
 	}
 

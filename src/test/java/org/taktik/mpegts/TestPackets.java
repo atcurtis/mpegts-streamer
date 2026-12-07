@@ -285,4 +285,59 @@ public final class TestPackets {
 		return ((p[o] & 0x0eL) << 29) | ((p[o + 1] & 0xffL) << 22) | ((p[o + 2] & 0xfeL) << 14)
 				| ((p[o + 3] & 0xffL) << 7) | ((p[o + 4] & 0xfeL) >> 1);
 	}
+
+	/** AAC frames of 1024 samples at 44.1 kHz. */
+	public static long aacTicks(int frames) {
+		return frames * 1024L * 27_000_000L / 44_100;
+	}
+
+	/**
+	 * An audio PES of ADTS frames (44.1 kHz, one raw data block each) of {@code frameBytes} bytes,
+	 * split into TS packets. With 167-byte frames the second frame's header straddles two packets.
+	 */
+	public static List<MTSPacket> adtsPes(int pid, long pts, int frames, int frameBytes) {
+		java.io.ByteArrayOutputStream pes = new java.io.ByteArrayOutputStream();
+		byte[] header = {0, 0, 1, (byte) 0xc0, 0, 0, (byte) 0x80, (byte) 0x80, 5, 0, 0, 0, 0, 0};
+		header[9] = (byte) (0x21 | ((pts >> 29) & 0x0e));
+		header[10] = (byte) (pts >> 22);
+		header[11] = (byte) (((pts >> 14) & 0xfe) | 1);
+		header[12] = (byte) (pts >> 7);
+		header[13] = (byte) (((pts << 1) & 0xfe) | 1);
+		pes.writeBytes(header);
+		for (int f = 0; f < frames; f++) {
+			byte[] frame = new byte[frameBytes];
+			frame[0] = (byte) 0xff;
+			frame[1] = (byte) 0xf1; // MPEG-4, layer 0, no CRC
+			frame[2] = (byte) (0x40 | (4 << 2)); // AAC LC, 44.1 kHz
+			frame[3] = (byte) (0x80 | ((frameBytes >> 11) & 3)); // 2 channels
+			frame[4] = (byte) (frameBytes >> 3);
+			frame[5] = (byte) (((frameBytes & 7) << 5) | 0x1f);
+			frame[6] = (byte) 0xfc; // one raw data block
+			pes.writeBytes(frame);
+		}
+		byte[] bytes = pes.toByteArray();
+		List<MTSPacket> packets = new java.util.ArrayList<>();
+		for (int o = 0; o < bytes.length; o += 184) {
+			int n = Math.min(184, bytes.length - o);
+			byte[] p = new byte[188];
+			java.util.Arrays.fill(p, (byte) 0xff);
+			p[0] = 0x47;
+			p[1] = (byte) ((o == 0 ? 0x40 : 0) | ((pid >> 8) & 0x1f));
+			p[2] = (byte) pid;
+			int start = 4;
+			if (n < 184) {
+				p[3] = 0x30;
+				p[4] = (byte) (183 - n);
+				if (183 - n > 0) {
+					p[5] = 0;
+				}
+				start = 188 - n;
+			} else {
+				p[3] = 0x10;
+			}
+			System.arraycopy(bytes, o, p, start, n);
+			packets.add(new MTSPacket(java.nio.ByteBuffer.wrap(p)));
+		}
+		return packets;
+	}
 }
