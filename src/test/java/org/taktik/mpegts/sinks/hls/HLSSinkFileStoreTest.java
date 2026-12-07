@@ -253,6 +253,28 @@ public class HLSSinkFileStoreTest {
 	}
 
 	@Test
+	public void tmpSuffixIsReserved() throws Exception {
+		HLSSinkStore store = new HLSSinkFileStore(tmp);
+		write(store, "a", false, "x");
+		String name = "a.tmp";
+		assertThrows(IllegalArgumentException.class, () -> store.create(name, false));
+		assertThrows(IllegalArgumentException.class, () -> store.create(name, true));
+		assertThrows(IllegalArgumentException.class, () -> store.read(name, 0, new byte[1], 0, 1));
+		assertThrows(IllegalArgumentException.class, () -> store.stat(name));
+		assertThrows(IllegalArgumentException.class, () -> store.deleteIfExists(name));
+		assertThrows(IllegalArgumentException.class, () -> store.rename("a", name));
+		assertThrows(IllegalArgumentException.class, () -> store.rename(name, "a"));
+	}
+
+	@Test
+	public void temporariesAreNeverListed() throws Exception {
+		Files.writeString(tmp.resolve("left.m3u8.tmp"), "left by a run that died");
+		HLSSinkStore store = new HLSSinkFileStore(tmp);
+		write(store, "kept", false, "x");
+		assertEquals(List.of("kept"), store.list());
+	}
+
+	@Test
 	public void statWhileAppendingFromAnotherThread() throws Exception {
 		HLSSinkStore store = new HLSSinkFileStore(tmp);
 		int chunks = 2_000;

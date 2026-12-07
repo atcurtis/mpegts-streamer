@@ -30,7 +30,8 @@ import java.util.zip.CRC32;
  * as one left by an earlier run, the CRC is computed once by reading the file, when asked for.
  *
  * <p>An atomic file is written to {@code name + ".tmp"} and moved over {@code name} when its writer
- * is closed successfully. That temporary file is never listed.
+ * is closed successfully. Names ending in {@code .tmp} are reserved for these: they are refused as
+ * arguments, and never listed, so a temporary left by a run that died stays hidden.
  */
 public final class HLSSinkFileStore implements HLSSinkStore {
 	private static final String TMP_SUFFIX = ".tmp";
@@ -38,8 +39,6 @@ public final class HLSSinkFileStore implements HLSSinkStore {
 	private final Path dir;
 	/** Length and CRC of the visible files whose content this store knows. */
 	private final Map<String, Meta> metas = new ConcurrentHashMap<>();
-	/** The temporary names of atomic files being written. */
-	private final Set<String> openTemporaries = new CopyOnWriteArraySet<>();
 	/** The names with an open writer. */
 	private final Set<String> writing = new CopyOnWriteArraySet<>();
 	/** Held while a name changes which file or content it refers to, and while stat looks one up. */
@@ -76,20 +75,13 @@ public final class HLSSinkFileStore implements HLSSinkStore {
 		Meta meta = new Meta();
 		try {
 			if (atomic) {
-				String temporary = name + TMP_SUFFIX;
-				openTemporaries.add(temporary);
-				try {
-					return new Writer(name, target, dir.resolve(temporary), temporary, meta,
-							open(dir.resolve(temporary)));
-				} catch (IOException | RuntimeException e) {
-					openTemporaries.remove(temporary);
-					throw e;
-				}
+				Path temporary = dir.resolve(name + TMP_SUFFIX);
+				return new Writer(name, target, temporary, true, meta, open(temporary));
 			}
 			synchronized (names) {
 				FileChannel channel = open(target);
 				metas.put(name, meta);
-				return new Writer(name, target, target, null, meta, channel);
+				return new Writer(name, target, target, false, meta, channel);
 			}
 		} catch (IOException | RuntimeException e) {
 			writing.remove(name);
@@ -129,7 +121,7 @@ public final class HLSSinkFileStore implements HLSSinkStore {
 		try (Stream<Path> files = Files.list(dir)) {
 			return files.filter(Files::isRegularFile)
 					.map(file -> file.getFileName().toString())
-					.filter(name -> !openTemporaries.contains(name))
+					.filter(name -> !name.endsWith(TMP_SUFFIX))
 					.toList();
 		}
 	}
@@ -197,7 +189,7 @@ public final class HLSSinkFileStore implements HLSSinkStore {
 
 	private Path resolve(String name) {
 		if (name == null || name.isEmpty() || name.contains("/") || name.contains("\\") || name.contains("..")
-				|| name.indexOf('\0') >= 0 || name.equals(".")) {
+				|| name.indexOf('\0') >= 0 || name.equals(".") || name.endsWith(TMP_SUFFIX)) {
 			throw new IllegalArgumentException("Not a plain file name: " + name);
 		}
 		return dir.resolve(name);
@@ -244,17 +236,16 @@ public final class HLSSinkFileStore implements HLSSinkStore {
 		private final String name;
 		private final Path target;
 		private final Path file;
-		/** Null unless atomic. */
-		private final String temporary;
+		private final boolean atomic;
 		private final Meta meta;
 		private final FileChannel channel;
 		private boolean closed;
 
-		Writer(String name, Path target, Path file, String temporary, Meta meta, FileChannel channel) {
+		Writer(String name, Path target, Path file, boolean atomic, Meta meta, FileChannel channel) {
 			this.name = name;
 			this.target = target;
 			this.file = file;
-			this.temporary = temporary;
+			this.atomic = atomic;
 			this.meta = meta;
 			this.channel = channel;
 		}
@@ -286,7 +277,7 @@ public final class HLSSinkFileStore implements HLSSinkStore {
 				success = false;
 			}
 			try {
-				if (temporary == null) {
+				if (!atomic) {
 					if (!success) {
 						synchronized (names) {
 							metas.remove(name, meta);
@@ -308,9 +299,6 @@ public final class HLSSinkFileStore implements HLSSinkStore {
 					failure.addSuppressed(e);
 				}
 			} finally {
-				if (temporary != null) {
-					openTemporaries.remove(temporary);
-				}
 				writing.remove(name);
 			}
 			if (failure != null) {

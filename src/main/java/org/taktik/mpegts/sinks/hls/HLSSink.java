@@ -45,7 +45,7 @@ import org.taktik.mpegts.sinks.VTTCue;
 public final class HLSSink implements MTSSink {
 	private static final Logger log = LoggerFactory.getLogger(HLSSink.class);
 	private static final Pattern OWN_FILES = Pattern.compile(
-			"master\\.m3u8|out_\\d+\\.m3u8|out_\\d+_\\d+\\.ts|subs\\.m3u8|subs_\\d+\\.vtt|(master|out_\\d+|subs)\\.m3u8\\.tmp");
+			"master\\.m3u8|out_\\d+\\.m3u8|out_\\d+_\\d+\\.ts|subs\\.m3u8|subs_\\d+\\.vtt");
 
 	/** One variant as declared on the builder. */
 	private record Variant(int programNumber, long bandwidth, int width, int height, String codecs) {
