@@ -121,7 +121,7 @@ These are as decided:
 ## Constraints
 
 - Java 25, no new dependencies, and the package `org.taktik.mpegts.sinks.hls`.
-- Per the versioning policy, these are new public API types: a minor feature towards 2.0.0.
+- Per the versioning policy, these are new public API types: a minor feature that does not break the API, so the version goes to 2.1.0.
 - Work happens on branch `feature/hls-storage`, from master. Nothing is pushed without asking.
 
 ## Left to the builder
