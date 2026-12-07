@@ -155,6 +155,39 @@ public class HLSSinkFileStoreTest {
 	}
 
 	@Test
+	public void secondWriterOnAnOpenNameIsRefused() throws Exception {
+		HLSSinkStore store = new HLSSinkFileStore(tmp);
+		write(store, "a", false, "old");
+		for (boolean firstAtomic : new boolean[] {true, false}) {
+			for (boolean secondAtomic : new boolean[] {true, false}) {
+				HLSSinkWriter first = store.create("a", firstAtomic);
+				first.append(bytes("AA"));
+				assertThrows(IllegalStateException.class, () -> store.create("a", secondAtomic));
+				first.append(bytes("AA"));
+				first.close(true);
+				assertEquals("AAAA", content(store, "a"));
+				assertEquals(crc("AAAA"), store.stat("a", WANTS_CRC).orElseThrow().crc32().getAsLong());
+			}
+		}
+		write(store, "a", true, "free again");
+		assertEquals("free again", content(store, "a"));
+	}
+
+	@Test
+	public void renameOfAFileBeingWrittenIsRefused() throws Exception {
+		HLSSinkStore store = new HLSSinkFileStore(tmp);
+		write(store, "other", false, "x");
+		HLSSinkWriter writer = store.create("a", false);
+		writer.append(bytes("partial"));
+		assertThrows(IllegalStateException.class, () -> store.rename("a", "b"));
+		assertThrows(IllegalStateException.class, () -> store.rename("other", "a"));
+		writer.close(false);
+		assertEquals(List.of("other"), store.list());
+		store.rename("other", "a");
+		assertEquals("x", content(store, "a"));
+	}
+
+	@Test
 	public void deleteIfExistsReports() throws Exception {
 		HLSSinkStore store = new HLSSinkFileStore(tmp);
 		write(store, "a", false, "x");

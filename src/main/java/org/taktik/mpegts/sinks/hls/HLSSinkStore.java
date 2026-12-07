@@ -29,10 +29,15 @@ public interface HLSSinkStore {
 	 * part of it.
 	 *
 	 * @throws IllegalArgumentException if the name contains a path separator or {@code ..}
+	 * @throws IllegalStateException    if a writer on {@code name} is still open
 	 */
 	HLSSinkWriter create(String name, boolean atomic) throws IOException;
 
-	/** Renames {@code from} to {@code to}, replacing {@code to} if it exists. */
+	/**
+	 * Renames {@code from} to {@code to}, replacing {@code to} if it exists.
+	 *
+	 * @throws IllegalStateException if a writer on either name is still open
+	 */
 	void rename(String from, String to) throws IOException;
 
 	/** Deletes {@code name}; returns whether it existed. */

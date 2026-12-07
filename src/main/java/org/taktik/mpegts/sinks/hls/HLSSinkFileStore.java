@@ -40,6 +40,8 @@ public final class HLSSinkFileStore implements HLSSinkStore {
 	private final Map<String, Meta> metas = new ConcurrentHashMap<>();
 	/** The temporary names of atomic files being written. */
 	private final Set<String> openTemporaries = new CopyOnWriteArraySet<>();
+	/** The names with an open writer. */
+	private final Set<String> writing = new CopyOnWriteArraySet<>();
 	/** Held while a name changes which file or content it refers to, and while stat looks one up. */
 	private final Object names = new Object();
 
@@ -68,21 +70,30 @@ public final class HLSSinkFileStore implements HLSSinkStore {
 	@Override
 	public HLSSinkWriter create(String name, boolean atomic) throws IOException {
 		Path target = resolve(name);
-		Meta meta = new Meta();
-		if (atomic) {
-			String temporary = name + TMP_SUFFIX;
-			openTemporaries.add(temporary);
-			try {
-				return new Writer(name, target, dir.resolve(temporary), temporary, meta, open(dir.resolve(temporary)));
-			} catch (IOException | RuntimeException e) {
-				openTemporaries.remove(temporary);
-				throw e;
-			}
+		if (!writing.add(name)) {
+			throw new IllegalStateException(name + " is already being written");
 		}
-		synchronized (names) {
-			FileChannel channel = open(target);
-			metas.put(name, meta);
-			return new Writer(name, target, target, null, meta, channel);
+		Meta meta = new Meta();
+		try {
+			if (atomic) {
+				String temporary = name + TMP_SUFFIX;
+				openTemporaries.add(temporary);
+				try {
+					return new Writer(name, target, dir.resolve(temporary), temporary, meta,
+							open(dir.resolve(temporary)));
+				} catch (IOException | RuntimeException e) {
+					openTemporaries.remove(temporary);
+					throw e;
+				}
+			}
+			synchronized (names) {
+				FileChannel channel = open(target);
+				metas.put(name, meta);
+				return new Writer(name, target, target, null, meta, channel);
+			}
+		} catch (IOException | RuntimeException e) {
+			writing.remove(name);
+			throw e;
 		}
 	}
 
@@ -91,6 +102,9 @@ public final class HLSSinkFileStore implements HLSSinkStore {
 		Path source = resolve(from);
 		Path target = resolve(to);
 		synchronized (names) {
+			if (writing.contains(from) || writing.contains(to)) {
+				throw new IllegalStateException("Can't rename " + from + " to " + to + " while either is being written");
+			}
 			Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 			Meta meta = metas.remove(from);
 			if (meta != null) {
@@ -297,6 +311,7 @@ public final class HLSSinkFileStore implements HLSSinkStore {
 				if (temporary != null) {
 					openTemporaries.remove(temporary);
 				}
+				writing.remove(name);
 			}
 			if (failure != null) {
 				throw failure;
