@@ -487,23 +487,37 @@ public class HLSSinkTest {
 	}
 
 	@Test
-	public void buildCreatesTheDefaultStoresDirectory() {
+	public void outputDirCreatesItsDirectoryAtOnce() {
 		Path target = dir.resolve("new/dir");
-		HLSSink.builder().outputDir(target).variant(1, 1, 1, 1).build();
-		assertTrue(Files.isDirectory(target));
+		HLSSink.builder().outputDir(target);
+		assertTrue(Files.isDirectory(target), "created before build()");
 	}
 
 	@Test
-	public void buildThrowsWhenTheDirectoryCannotBeCreated() throws Exception {
+	public void outputDirThrowsWhenTheDirectoryCannotBeCreated() throws Exception {
 		Path blocker = Files.writeString(dir.resolve("blocker"), "a file, not a directory");
-		HLSSink.Builder builder = HLSSink.builder().outputDir(blocker.resolve("dir")).variant(1, 1, 1, 1);
-		assertThrows(UncheckedIOException.class, builder::build);
+		HLSSink.Builder builder = HLSSink.builder();
+		assertThrows(UncheckedIOException.class, () -> builder.outputDir(blocker.resolve("dir")));
 	}
 
 	@Test
-	public void storeAndOutputDirTogetherAreRefused() {
-		HLSSink.Builder builder = HLSSink.builder().outputDir(dir).store(new MemoryStore()).variant(1, 1, 1, 1);
-		assertThrows(IllegalStateException.class, builder::build);
+	public void nullOutputDirIsRefused() {
+		HLSSink.Builder builder = HLSSink.builder();
+		assertThrows(IllegalArgumentException.class, () -> builder.outputDir(null));
+	}
+
+	@Test
+	public void storeCanBeSetOnlyOnce() {
+		HLSSink.Builder twice = HLSSink.builder().store(new MemoryStore());
+		assertThrows(IllegalStateException.class, () -> twice.store(new MemoryStore()));
+
+		HLSSink.Builder dirThenStore = HLSSink.builder().outputDir(dir);
+		assertThrows(IllegalStateException.class, () -> dirThenStore.store(new MemoryStore()));
+
+		Path target = dir.resolve("second");
+		HLSSink.Builder storeThenDir = HLSSink.builder().store(new MemoryStore());
+		assertThrows(IllegalStateException.class, () -> storeThenDir.outputDir(target));
+		assertFalse(Files.exists(target), "refused before creating the directory");
 	}
 
 	@Test

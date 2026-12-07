@@ -114,8 +114,8 @@ These are as decided:
   - `stat(name, WANTS_FILESIZE)` for the length, then `read` into a buffer, to decide whether a playlist ended and to resume it;
   - `list` and `deleteIfExists` to clear old files.
 - **`HLSSink.Builder`** gets `store(HLSSinkStore)`.
-  - **By default** (no `store(...)`), `build()` creates an `HLSSinkFileStore` on the builder's `outputDir`, which is still `/dev/shm/hls_live/` unless set. So existing callers keep working.
-  - Setting both `store(...)` and `outputDir(...)` is refused with `IllegalStateException`.
+  - `outputDir(path)` is shorthand for `store(new HLSSinkFileStore(path))`, so the directory is created (or the call throws) when it is set. Setting a store when one is already set (by either call) throws `IllegalStateException`, before any directory is created.
+  - **By default** (neither set), `build()` creates an `HLSSinkFileStore` on `/dev/shm/hls_live/`. So existing callers keep working.
 - **Log messages** name files by name, plus the storage's `toString()` (its directory, for `HLSSinkFileStore`).
 
 ## Constraints

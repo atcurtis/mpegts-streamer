@@ -399,8 +399,7 @@ public final class HLSSink implements MTSSink {
 	/** Configures an {@link HLSSink}. */
 	public static final class Builder {
 		private static final Path DEFAULT_OUTPUT_DIR = Path.of("/dev/shm/hls_live/");
-		private Path outputDir = DEFAULT_OUTPUT_DIR;
-		private boolean outputDirSet;
+		/** Null until set: build() then uses the default directory. */
 		private HLSSinkStore store;
 		private Duration segmentDuration = Duration.ofSeconds(2);
 		private int playlistSize = 5;
@@ -417,19 +416,41 @@ public final class HLSSink implements MTSSink {
 		}
 
 		/**
-		 * The directory playlists and segments are written to, through an {@link HLSSinkFileStore}; it is
-		 * created by {@link #build()}. Default {@code /dev/shm/hls_live/}. Not with {@link #store}.
+		 * The directory playlists and segments are written to: the same as
+		 * {@code store(new HLSSinkFileStore(outputDir))}, so the directory is created now. Default
+		 * {@code /dev/shm/hls_live/}, created by {@link #build()}. Only one of this and {@link #store} may be
+		 * set, once.
+		 *
+		 * @throws IllegalStateException       if a store or directory is already set
+		 * @throws java.io.UncheckedIOException if the directory can't be created
 		 */
 		public Builder outputDir(Path outputDir) {
-			this.outputDir = outputDir;
-			this.outputDirSet = true;
+			requireNoStore();
+			if (outputDir == null) {
+				throw new IllegalArgumentException("outputDir is required");
+			}
+			return store(new HLSSinkFileStore(outputDir));
+		}
+
+		/**
+		 * Where playlists and segments are kept, in place of a directory. Only one of this and
+		 * {@link #outputDir} may be set, once.
+		 *
+		 * @throws IllegalStateException if a store or directory is already set
+		 */
+		public Builder store(HLSSinkStore store) {
+			requireNoStore();
+			if (store == null) {
+				throw new IllegalArgumentException("store is required");
+			}
+			this.store = store;
 			return this;
 		}
 
-		/** Where playlists and segments are kept, in place of a directory. Not with {@link #outputDir}. */
-		public Builder store(HLSSinkStore store) {
-			this.store = store;
-			return this;
+		private void requireNoStore() {
+			if (store != null) {
+				throw new IllegalStateException("The store is already set, to " + store);
+			}
 		}
 
 		/** The target segment length: a cut happens at the first key frame at or after it. Default 2 s. */
@@ -510,15 +531,10 @@ public final class HLSSink implements MTSSink {
 		}
 
 		/**
-		 * @throws java.io.UncheckedIOException if the output directory can't be created
+		 * @throws java.io.UncheckedIOException if no store or directory was set and the default directory
+		 *                                      can't be created
 		 */
 		public HLSSink build() {
-			if (store != null && outputDirSet) {
-				throw new IllegalStateException("Set either store or outputDir, not both");
-			}
-			if (store == null && outputDir == null) {
-				throw new IllegalArgumentException("outputDir is required");
-			}
 			if (variants.isEmpty()) {
 				throw new IllegalStateException("Declare at least one variant");
 			}
@@ -558,7 +574,7 @@ public final class HLSSink implements MTSSink {
 			if (subtitleLanguage != null && (subtitleLanguage.isBlank() || subtitleName == null || subtitleName.isBlank())) {
 				throw new IllegalArgumentException("subtitles need a language and a name");
 			}
-			return new HLSSink(this, store != null ? store : new HLSSinkFileStore(outputDir));
+			return new HLSSink(this, store != null ? store : new HLSSinkFileStore(DEFAULT_OUTPUT_DIR));
 		}
 
 		private static void requirePositive(String name, Duration value) {
