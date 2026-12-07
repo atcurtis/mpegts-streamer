@@ -18,6 +18,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
 
@@ -38,7 +39,7 @@ public final class HLSSinkFileStore implements HLSSinkStore {
 	/** Length and CRC of the visible files whose content this store knows. */
 	private final Map<String, Meta> metas = new ConcurrentHashMap<>();
 	/** The temporary names of atomic files being written. */
-	private final Set<String> openTemporaries = ConcurrentHashMap.newKeySet();
+	private final Set<String> openTemporaries = new CopyOnWriteArraySet<>();
 	/** Held while a name changes which file or content it refers to, and while stat looks one up. */
 	private final Object names = new Object();
 
