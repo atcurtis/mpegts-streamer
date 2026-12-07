@@ -2,7 +2,6 @@ package org.taktik.mpegts.sinks.hls;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -16,7 +15,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -56,7 +54,6 @@ public final class HLSSink implements MTSSink {
 		}
 	}
 
-	private final Path dir;
 	private final HLSSinkStore store;
 	private final long segmentTicks;
 	private final long maxSegmentTicks;
@@ -93,9 +90,8 @@ public final class HLSSink implements MTSSink {
 	private boolean masterWritten;
 	private boolean closed;
 
-	private HLSSink(Builder b) {
-		this.dir = b.outputDir;
-		this.store = new HLSSinkFileStore(dir);
+	private HLSSink(Builder b, HLSSinkStore store) {
+		this.store = store;
 		this.segmentTicks = ticks(b.segmentDuration);
 		this.maxSegmentTicks = ticks(b.maxSegmentDuration);
 		this.playlistSize = b.playlistSize;
@@ -139,8 +135,7 @@ public final class HLSSink implements MTSSink {
 		}
 		// Playlists left by a run that died are continued. One that was closed is finished: it is
 		// replaced, unless appending.
-		Path first = dir.resolve("out_0.m3u8");
-		boolean resuming = Files.exists(first) && (append || !ended(first));
+		boolean resuming = exists("out_0.m3u8") && (append || !ended("out_0.m3u8"));
 		if (!resuming) {
 			deleteOwnFiles(name -> true);
 		}
@@ -171,11 +166,23 @@ public final class HLSSink implements MTSSink {
 		}
 	}
 
-	/** Whether the playlist was ended with {@code #EXT-X-ENDLIST}; false if it can't be read. */
-	private static boolean ended(Path playlist) {
+	private boolean exists(String name) {
 		try {
-			return Files.readAllLines(playlist, StandardCharsets.UTF_8).stream()
-					.anyMatch(line -> line.strip().equals("#EXT-X-ENDLIST"));
+			return store.stat(name).isPresent();
+		} catch (IOException e) {
+			log.warn("Can't look for {} in {}: {}", name, store, e.toString());
+			return false;
+		}
+	}
+
+	private String readText(String name) throws IOException {
+		return new String(HLSSinkStores.readAll(store, name), StandardCharsets.UTF_8);
+	}
+
+	/** Whether the playlist was ended with {@code #EXT-X-ENDLIST}; false if it can't be read. */
+	private boolean ended(String playlist) {
+		try {
+			return readText(playlist).lines().anyMatch(line -> line.strip().equals("#EXT-X-ENDLIST"));
 		} catch (IOException e) {
 			return false;
 		}
@@ -184,18 +191,17 @@ public final class HLSSink implements MTSSink {
 	/** The playlist to continue from {@code name}, or a new one after deleting the track's old files. */
 	private MediaPlaylist playlist(String name, boolean resuming, java.util.function.Predicate<String> trackFiles) {
 		if (resuming) {
-			Path file = dir.resolve(name);
 			try {
-				if (Files.exists(file)) {
-					Optional<MediaPlaylist> resumed = MediaPlaylist.resume(
-							Files.readString(file, StandardCharsets.UTF_8), playlistSize, retainedSegments,
-							targetDurationSeconds);
+				if (exists(name)) {
+					Optional<MediaPlaylist> resumed = MediaPlaylist.resume(readText(name), playlistSize,
+							retainedSegments, targetDurationSeconds);
 					if (resumed.isPresent()) {
 						return resumed.get();
 					}
 				}
 			} catch (IOException e) {
-				log.warn("Can't read the existing HLS playlist {}; starting it afresh: {}", file, e.toString());
+				log.warn("Can't read the existing HLS playlist {} in {}; starting it afresh: {}", name, store,
+						e.toString());
 			}
 			deleteOwnFiles(trackFiles);
 		}
@@ -203,19 +209,21 @@ public final class HLSSink implements MTSSink {
 	}
 
 	private void deleteOwnFiles(java.util.function.Predicate<String> which) {
-		try (Stream<Path> files = Files.list(dir)) {
-			for (Path file : (Iterable<Path>) files::iterator) {
-				String name = file.getFileName().toString();
-				if (OWN_FILES.matcher(name).matches() && which.test(name)) {
-					try {
-						Files.deleteIfExists(file);
-					} catch (IOException e) {
-						log.warn("Can't delete old HLS file {}: {}", file, e.toString());
-					}
+		List<String> names;
+		try {
+			names = store.list();
+		} catch (IOException e) {
+			log.warn("Can't list the HLS files in {}: {}", store, e.toString());
+			return;
+		}
+		for (String name : names) {
+			if (OWN_FILES.matcher(name).matches() && which.test(name)) {
+				try {
+					store.deleteIfExists(name);
+				} catch (IOException e) {
+					log.warn("Can't delete old HLS file {} in {}: {}", name, store, e.toString());
 				}
 			}
-		} catch (IOException e) {
-			log.warn("Can't list the HLS output directory {}: {}", dir, e.toString());
 		}
 	}
 
@@ -390,7 +398,10 @@ public final class HLSSink implements MTSSink {
 
 	/** Configures an {@link HLSSink}. */
 	public static final class Builder {
-		private Path outputDir = Path.of("/dev/shm/hls_live/");
+		private static final Path DEFAULT_OUTPUT_DIR = Path.of("/dev/shm/hls_live/");
+		private Path outputDir = DEFAULT_OUTPUT_DIR;
+		private boolean outputDirSet;
+		private HLSSinkStore store;
 		private Duration segmentDuration = Duration.ofSeconds(2);
 		private int playlistSize = 5;
 		private Integer retainedSegments;
@@ -405,9 +416,19 @@ public final class HLSSink implements MTSSink {
 		private Builder() {
 		}
 
-		/** Where playlists and segments are written; created if missing. Default {@code /dev/shm/hls_live/}. */
+		/**
+		 * The directory playlists and segments are written to, through an {@link HLSSinkFileStore}; it is
+		 * created by {@link #build()}. Default {@code /dev/shm/hls_live/}. Not with {@link #store}.
+		 */
 		public Builder outputDir(Path outputDir) {
 			this.outputDir = outputDir;
+			this.outputDirSet = true;
+			return this;
+		}
+
+		/** Where playlists and segments are kept, in place of a directory. Not with {@link #outputDir}. */
+		public Builder store(HLSSinkStore store) {
+			this.store = store;
 			return this;
 		}
 
@@ -488,8 +509,14 @@ public final class HLSSink implements MTSSink {
 			return this;
 		}
 
+		/**
+		 * @throws java.io.UncheckedIOException if the output directory can't be created
+		 */
 		public HLSSink build() {
-			if (outputDir == null) {
+			if (store != null && outputDirSet) {
+				throw new IllegalStateException("Set either store or outputDir, not both");
+			}
+			if (store == null && outputDir == null) {
 				throw new IllegalArgumentException("outputDir is required");
 			}
 			if (variants.isEmpty()) {
@@ -531,7 +558,7 @@ public final class HLSSink implements MTSSink {
 			if (subtitleLanguage != null && (subtitleLanguage.isBlank() || subtitleName == null || subtitleName.isBlank())) {
 				throw new IllegalArgumentException("subtitles need a language and a name");
 			}
-			return new HLSSink(this);
+			return new HLSSink(this, store != null ? store : new HLSSinkFileStore(outputDir));
 		}
 
 		private static void requirePositive(String name, Duration value) {

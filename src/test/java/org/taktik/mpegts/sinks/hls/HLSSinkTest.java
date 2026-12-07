@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -463,5 +464,78 @@ public class HLSSinkTest {
 		HLSSink sink = HLSSink.builder().outputDir(dir).variant(1, 1, 1, 1).build();
 		assertThrows(IllegalStateException.class,
 				() -> sink.addCue(new org.taktik.mpegts.sinks.VTTCue(Duration.ZERO, Duration.ofSeconds(1), "hi")));
+	}
+
+	// ---- the store ----
+
+	private HLSSink.Builder twoVariantsIn(HLSSinkStore store) {
+		return HLSSink.builder()
+				.store(store)
+				.segmentDuration(Duration.ofSeconds(2))
+				.variant(1, 1_500_000, 640, 360).codecs("avc1.64001f,mp4a.40.2")
+				.variant(2, 400_000, 320, 180)
+				.subtitles("en", "English");
+	}
+
+	private static List<String> listing(Path directory) throws IOException {
+		if (!Files.isDirectory(directory)) {
+			return List.of();
+		}
+		try (Stream<Path> list = Files.list(directory)) {
+			return list.map(p -> p.getFileName().toString()).sorted().toList();
+		}
+	}
+
+	@Test
+	public void buildCreatesTheDefaultStoresDirectory() {
+		Path target = dir.resolve("new/dir");
+		HLSSink.builder().outputDir(target).variant(1, 1, 1, 1).build();
+		assertTrue(Files.isDirectory(target));
+	}
+
+	@Test
+	public void buildThrowsWhenTheDirectoryCannotBeCreated() throws Exception {
+		Path blocker = Files.writeString(dir.resolve("blocker"), "a file, not a directory");
+		HLSSink.Builder builder = HLSSink.builder().outputDir(blocker.resolve("dir")).variant(1, 1, 1, 1);
+		assertThrows(UncheckedIOException.class, builder::build);
+	}
+
+	@Test
+	public void storeAndOutputDirTogetherAreRefused() {
+		HLSSink.Builder builder = HLSSink.builder().outputDir(dir).store(new MemoryStore()).variant(1, 1, 1, 1);
+		assertThrows(IllegalStateException.class, builder::build);
+	}
+
+	@Test
+	public void sinkWritesOnlyToItsStore() throws Exception {
+		Path shm = Path.of("/dev/shm/hls_live");
+		List<String> shmBefore = listing(shm);
+		MemoryStore store = new MemoryStore();
+		Driver driver = started(twoVariantsIn(store).build(), 0, 1, PMT1, 2, PMT2);
+		driver.frames(0, 2 * TWO_S, false);
+		driver.sink.close();
+		List<String> names = store.list();
+		assertTrue(names.containsAll(List.of("master.m3u8", "out_0.m3u8", "out_1.m3u8", "subs.m3u8", "out_0_0.ts",
+				"out_1_0.ts")), names.toString());
+		assertTrue(store.text("out_0.m3u8").contains("out_0_0.ts"), store.text("out_0.m3u8"));
+		assertEquals(List.of(), files(), "nothing written to the filesystem");
+		assertEquals(shmBefore, listing(shm), "the default directory is untouched");
+	}
+
+	@Test
+	public void sinkResumesFromItsStore() throws Exception {
+		MemoryStore store = new MemoryStore();
+		Driver first = started(twoVariantsIn(store).playlistSize(10).build(), 0, 1, PMT1, 2, PMT2);
+		first.frames(0, 3 * TWO_S, false);
+		// No close: the process died. Segments 0-2 are listed, 3 was open.
+
+		Driver second = started(twoVariantsIn(store).playlistSize(10).build(), 0, 1, PMT1, 2, PMT2);
+		second.frames(0, 2 * TWO_S, false);
+		second.sink.close();
+
+		String text = store.text("out_0.m3u8");
+		assertTrue(text.contains("#EXT-X-MEDIA-SEQUENCE:0\n") && text.contains("out_0_0.ts"), text);
+		int disc = text.indexOf("#EXT-X-DISCONTINUITY\n");
+		assertTrue(disc > text.indexOf("out_0_2.ts") && disc < text.indexOf("out_0_3.ts"), text);
 	}
 }
