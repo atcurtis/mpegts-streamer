@@ -1,9 +1,6 @@
 package org.taktik.mpegts.sinks.hls;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -28,7 +25,7 @@ final class SubtitleTrack {
 	private record Interval(long sequence, long start, long end, boolean discontinuity) {
 	}
 
-	private final Path dir;
+	private final HLSSinkStore store;
 	private final MediaPlaylist playlist;
 	private final long delayTicks;
 	private final Instant outputTimeZero;
@@ -38,8 +35,8 @@ final class SubtitleTrack {
 	private long writtenUpTo = Long.MIN_VALUE;
 	private long lastOutputTime = -1;
 
-	SubtitleTrack(Path dir, MediaPlaylist playlist, long delayTicks90k, Instant outputTimeZero) {
-		this.dir = dir;
+	SubtitleTrack(HLSSinkStore store, MediaPlaylist playlist, long delayTicks90k, Instant outputTimeZero) {
+		this.store = store;
 		this.playlist = playlist;
 		this.delayTicks = delayTicks90k;
 		this.outputTimeZero = outputTimeZero;
@@ -107,7 +104,7 @@ final class SubtitleTrack {
 		}
 		String name = "subs_" + interval.sequence() + ".vtt";
 		try {
-			Files.writeString(dir.resolve(name), text, StandardCharsets.UTF_8);
+			HLSSinkStores.write(store, name, text, false);
 		} catch (IOException e) {
 			log.warn("Can't write subtitle segment {}: {}", name, e.toString());
 			return;
@@ -118,7 +115,7 @@ final class SubtitleTrack {
 				interval.discontinuity(), outputTimeZero.plusNanos(interval.start() * 100_000 / 9)));
 		for (String gone : playlist.takeFilesToDelete()) {
 			try {
-				Files.deleteIfExists(dir.resolve(gone));
+				store.deleteIfExists(gone);
 			} catch (IOException e) {
 				log.warn("Can't delete old subtitle segment {}: {}", gone, e.toString());
 			}
@@ -128,7 +125,7 @@ final class SubtitleTrack {
 
 	private void writePlaylist() {
 		try {
-			PlaylistFiles.writeAtomically(dir.resolve("subs.m3u8"), playlist.render());
+			PlaylistFiles.writeAtomically(store, "subs.m3u8", playlist.render());
 		} catch (IOException e) {
 			log.warn("Can't write the subtitle playlist: {}", e.toString());
 		}

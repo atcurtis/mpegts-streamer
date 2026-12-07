@@ -29,7 +29,7 @@ public class SubtitleTrackTest {
 
 	@BeforeEach
 	void setUp() {
-		track = new SubtitleTrack(dir, new MediaPlaylist(5, 5, 6), 2 * S, T0);
+		track = new SubtitleTrack(new HLSSinkFileStore(dir), new MediaPlaylist(5, 5, 6), 2 * S, T0);
 	}
 
 	private static VTTCue cue(double from, double to, String text) {

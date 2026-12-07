@@ -1,10 +1,6 @@
 package org.taktik.mpegts.sinks.hls;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
 
 import io.lindstrom.m3u8.model.AlternativeRendition;
@@ -27,11 +23,9 @@ final class PlaylistFiles {
 	record SubtitleEntry(String uri, String language, String name) {
 	}
 
-	/** Writes {@code text} to a temporary file beside {@code file}, then renames it over {@code file}. */
-	static void writeAtomically(Path file, String text) throws IOException {
-		Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-		Files.writeString(tmp, text, StandardCharsets.UTF_8);
-		Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+	/** Writes {@code text} to {@code name} atomically: readers see the old playlist or the whole new one. */
+	static void writeAtomically(HLSSinkStore store, String name, String text) throws IOException {
+		HLSSinkStores.write(store, name, text, true);
 	}
 
 	/** @param subtitles null when there is no subtitle track */
