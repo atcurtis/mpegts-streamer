@@ -2,10 +2,6 @@ package org.taktik.mpegts.sinks.hls;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.BitSet;
 import java.util.List;
@@ -35,7 +31,7 @@ final class VariantSegmenter {
 	}
 
 	private final int index;
-	private final Path dir;
+	private final HLSSinkStore store;
 	private final int programNumber;
 	private final long segmentDurationTicks;
 	private final long maxSegmentDurationTicks;
@@ -51,7 +47,7 @@ final class VariantSegmenter {
 	private int patCounter;
 	private int pmtCounter;
 
-	private FileChannel open;
+	private HLSSinkWriter open;
 	private long openSequence;
 	private long openStartPts;
 	private boolean openDiscontinuity;
@@ -65,11 +61,11 @@ final class VariantSegmenter {
 	private boolean warnedOverlong;
 	private long lastEndPts = -1;
 
-	VariantSegmenter(int index, Path dir, int programNumber, long segmentDurationTicks90k,
+	VariantSegmenter(int index, HLSSinkStore store, int programNumber, long segmentDurationTicks90k,
 			long maxSegmentDurationTicks90k, KeyFrameDetector detector, MediaPlaylist playlist,
 			Instant outputTimeZero) {
 		this.index = index;
-		this.dir = dir;
+		this.store = store;
 		this.programNumber = programNumber;
 		this.segmentDurationTicks = segmentDurationTicks90k;
 		this.maxSegmentDurationTicks = maxSegmentDurationTicks90k;
@@ -185,13 +181,12 @@ final class VariantSegmenter {
 		openStartPts = pts;
 		everOpened = true;
 		Cut cut = new Cut(sequence, pts, discontinuity, previousEnd);
-		Path file = dir.resolve(fileName(sequence));
+		String file = fileName(sequence);
 		try {
-			open = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
-					StandardOpenOption.WRITE);
+			open = store.create(file, false);
 		} catch (IOException e) {
-			log.warn("Can't open HLS segment {}; skipping it: {}", file, e.toString());
-			abandon(file);
+			log.warn("Can't open HLS segment {} in {}; skipping it: {}", file, store, e.toString());
+			abandon();
 			return cut;
 		}
 		openSequence = sequence;
@@ -215,10 +210,10 @@ final class VariantSegmenter {
 	 */
 	private boolean closeSegment(Long nextStartPts) {
 		try {
-			open.close();
+			open.close(true);
 		} catch (IOException e) {
-			log.warn("Can't complete HLS segment {}: {}", fileName(openSequence), e.toString());
-			abandon(dir.resolve(fileName(openSequence)));
+			log.warn("Can't complete HLS segment {} in {}: {}", fileName(openSequence), store, e.toString());
+			abandon();
 			return false;
 		}
 		open = null;
@@ -236,7 +231,7 @@ final class VariantSegmenter {
 		lastEndPts = openStartPts + duration;
 		for (String gone : playlist.takeFilesToDelete()) {
 			try {
-				Files.deleteIfExists(dir.resolve(gone));
+				store.deleteIfExists(gone);
 			} catch (IOException e) {
 				log.warn("Can't delete old HLS segment {}: {}", gone, e.toString());
 			}
@@ -246,11 +241,11 @@ final class VariantSegmenter {
 	}
 
 	private void writePlaylist() {
-		Path file = dir.resolve("out_" + index + ".m3u8");
+		String file = "out_" + index + ".m3u8";
 		try {
-			PlaylistFiles.writeAtomically(file, playlist.render());
+			PlaylistFiles.writeAtomically(store, file, playlist.render());
 		} catch (IOException e) {
-			log.warn("Can't write HLS playlist {}: {}", file, e.toString());
+			log.warn("Can't write HLS playlist {} in {}: {}", file, store, e.toString());
 		}
 	}
 
@@ -275,19 +270,11 @@ final class VariantSegmenter {
 			return;
 		}
 		try {
-			while (buffer.hasRemaining()) {
-				open.write(buffer);
-			}
+			open.append(buffer);
 		} catch (IOException e) {
-			Path file = dir.resolve(fileName(openSequence));
-			log.warn("Can't write HLS segment {}; skipping the rest of it: {}", file, e.toString());
-			try {
-				open.close();
-			} catch (IOException ignored) {
-				// Already failing.
-			}
-			open = null;
-			abandon(file);
+			log.warn("Can't write HLS segment {} in {}; skipping the rest of it: {}", fileName(openSequence), store,
+					e.toString());
+			abandon();
 		}
 	}
 
@@ -295,14 +282,17 @@ final class VariantSegmenter {
 	 * Gives up on a segment: its number is never used again, and the next segment starts at the next
 	 * scheduled cut, as a discontinuity, so cuts stay where the other variants make theirs.
 	 */
-	private void abandon(Path file) {
+	private void abandon() {
+		HLSSinkWriter writer = open;
 		open = null;
 		playlist.abandonSequence();
 		nextIsDiscontinuity = true;
-		try {
-			Files.deleteIfExists(file);
-		} catch (IOException ignored) {
-			// Nothing more to do; it is never listed.
+		if (writer != null) {
+			try {
+				writer.close(false);
+			} catch (IOException ignored) {
+				// Nothing more to do; it is never listed.
+			}
 		}
 	}
 

@@ -57,6 +57,7 @@ public final class HLSSink implements MTSSink {
 	}
 
 	private final Path dir;
+	private final HLSSinkStore store;
 	private final long segmentTicks;
 	private final long maxSegmentTicks;
 	private final int playlistSize;
@@ -94,6 +95,7 @@ public final class HLSSink implements MTSSink {
 
 	private HLSSink(Builder b) {
 		this.dir = b.outputDir;
+		this.store = new HLSSinkFileStore(dir);
 		this.segmentTicks = ticks(b.segmentDuration);
 		this.maxSegmentTicks = ticks(b.maxSegmentDuration);
 		this.playlistSize = b.playlistSize;
@@ -135,11 +137,6 @@ public final class HLSSink implements MTSSink {
 		if (segmenters != null) {
 			return;
 		}
-		try {
-			Files.createDirectories(dir);
-		} catch (IOException e) {
-			log.warn("Can't create the HLS output directory {}: {}", dir, e.toString());
-		}
 		// Playlists left by a run that died are continued. One that was closed is finished: it is
 		// replaced, unless appending.
 		Path first = dir.resolve("out_0.m3u8");
@@ -159,13 +156,13 @@ public final class HLSSink implements MTSSink {
 		List<VariantSegmenter> created = new ArrayList<>();
 		for (int i = 0; i < variants.size(); i++) {
 			playlists.get(i).skipTo(next);
-			created.add(new VariantSegmenter(i, dir, variants.get(i).programNumber(), segmentTicks, maxSegmentTicks,
+			created.add(new VariantSegmenter(i, store, variants.get(i).programNumber(), segmentTicks, maxSegmentTicks,
 					new RandomAccessKeyFrameDetector(), playlists.get(i), outputTimeZero));
 		}
 		segmenters = List.copyOf(created);
 		if (subtitleLanguage != null) {
 			MediaPlaylist playlist = playlist("subs.m3u8", resuming, name -> name.startsWith("subs"));
-			SubtitleTrack track = new SubtitleTrack(dir, playlist, subtitleDelayTicks, outputTimeZero);
+			SubtitleTrack track = new SubtitleTrack(store, playlist, subtitleDelayTicks, outputTimeZero);
 			synchronized (cueLock) {
 				earlyCues.forEach(track::addCue);
 				earlyCues.clear();
@@ -365,7 +362,7 @@ public final class HLSSink implements MTSSink {
 		PlaylistFiles.SubtitleEntry subs = subtitleLanguage == null ? null
 				: new PlaylistFiles.SubtitleEntry("subs.m3u8", subtitleLanguage, subtitleName);
 		try {
-			PlaylistFiles.writeAtomically(dir.resolve("master.m3u8"), PlaylistFiles.renderMaster(entries, subs));
+			PlaylistFiles.writeAtomically(store, "master.m3u8", PlaylistFiles.renderMaster(entries, subs));
 			masterWritten = true;
 		} catch (IOException e) {
 			log.warn("Can't write the HLS master playlist; will retry: {}", e.toString());

@@ -48,8 +48,9 @@ public class PlaylistFilesTest {
 	@Test
 	public void writeAtomicallyLeavesNoTempFile() throws Exception {
 		Path file = dir.resolve("out_0.m3u8");
-		PlaylistFiles.writeAtomically(file, "old\n");
-		PlaylistFiles.writeAtomically(file, "new\n");
+		HLSSinkStore store = new HLSSinkFileStore(dir);
+		PlaylistFiles.writeAtomically(store, "out_0.m3u8", "old\n");
+		PlaylistFiles.writeAtomically(store, "out_0.m3u8", "new\n");
 		assertEquals("new\n", Files.readString(file));
 		try (var files = Files.list(dir)) {
 			assertEquals(List.of(file), files.toList());

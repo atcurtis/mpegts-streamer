@@ -1,6 +1,8 @@
 package org.taktik.mpegts.sinks.hls;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.NoSuchFileException;
 import java.util.Arrays;
 
@@ -31,5 +33,16 @@ final class HLSSinkStores {
 			filled += n;
 		}
 		return filled == data.length ? data : Arrays.copyOf(data, filled);
+	}
+
+	/** Writes {@code text} as UTF-8 to {@code name}, replacing any old file of that name. */
+	static void write(HLSSinkStore store, String name, CharSequence text, boolean atomic) throws IOException {
+		HLSSinkWriter writer = store.create(name, atomic);
+		try {
+			writer.append(ByteBuffer.wrap(text.toString().getBytes(StandardCharsets.UTF_8)));
+			writer.close(true);
+		} finally {
+			writer.close(false); // does nothing once closed successfully
+		}
 	}
 }

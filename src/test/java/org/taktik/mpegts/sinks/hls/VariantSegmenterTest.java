@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -32,17 +33,19 @@ public class VariantSegmenterTest {
 	Path dir;
 
 	private final List<VariantSegmenter.Cut> cuts = new ArrayList<>();
+	private HLSSinkStore store;
 	private VariantSegmenter segmenter;
 	private MediaPlaylist playlist;
 
 	@BeforeEach
 	void setUp() {
+		store = new HLSSinkFileStore(dir);
 		build(TWO_S, 6 * 90_000L, new MediaPlaylist(5, 5, 6));
 	}
 
 	private void build(long target, long max, MediaPlaylist playlist) {
 		this.playlist = playlist;
-		segmenter = new VariantSegmenter(0, dir, 1, target, max, new RandomAccessKeyFrameDetector(), playlist, T0);
+		segmenter = new VariantSegmenter(0, store, 1, target, max, new RandomAccessKeyFrameDetector(), playlist, T0);
 		segmenter.setProgram(1, PMT, VIDEO, TestPackets.bits(PMT, VIDEO, AUDIO));
 		segmenter.setPmtPackets(List.of(TestPackets.bytes(TestPackets.pmt(PMT, 0))));
 	}
@@ -236,5 +239,84 @@ public class VariantSegmenterTest {
 		frames(0, TWO_S - FRAME, 90_000);
 		assertFalse(segmenter.hasCompletedSegment());
 		assertNotNull(cuts.get(0));
+	}
+
+	@Test
+	public void failedSegmentWriteLeavesNoFile() throws Exception {
+		FailingStore failing = new FailingStore(new HLSSinkFileStore(dir), "out_0_1.ts", 3);
+		store = failing;
+		build(TWO_S, 6 * 90_000L, new MediaPlaylist(5, 5, 6));
+		frames(0, TWO_S, 90_000); // 0 done; 1 opens and its 3rd append, the key frame, fails
+		assertFalse(store.list().contains("out_0_1.ts"), store.list().toString());
+		assertEquals(List.of(false), failing.closes);
+		frames(TWO_S + FRAME, 2 * TWO_S, 90_000); // 2 opens at the next cut
+		segmenter.close();
+		String text = playlistText();
+		assertFalse(text.contains("out_0_1.ts"), text);
+		assertTrue(text.matches("(?s).*#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:[^\n]*\n#EXTINF:[^\n]*\nout_0_2.ts\n.*"), text);
+	}
+
+	/** Delegates to a real store, but one file's writer fails on its {@code failAt}th append. */
+	private static final class FailingStore implements HLSSinkStore {
+		private final HLSSinkStore delegate;
+		private final String failing;
+		private final int failAt;
+		final List<Boolean> closes = new ArrayList<>();
+
+		FailingStore(HLSSinkStore delegate, String failing, int failAt) {
+			this.delegate = delegate;
+			this.failing = failing;
+			this.failAt = failAt;
+		}
+
+		@Override
+		public HLSSinkWriter create(String name, boolean atomic) throws IOException {
+			HLSSinkWriter writer = delegate.create(name, atomic);
+			if (!name.equals(failing)) {
+				return writer;
+			}
+			return new HLSSinkWriter() {
+				private int appends;
+
+				@Override
+				public void append(ByteBuffer data) throws IOException {
+					if (++appends == failAt) {
+						throw new IOException("disk full");
+					}
+					writer.append(data);
+				}
+
+				@Override
+				public void close(boolean success) throws IOException {
+					closes.add(success);
+					writer.close(success);
+				}
+			};
+		}
+
+		@Override
+		public void rename(String from, String to) throws IOException {
+			delegate.rename(from, to);
+		}
+
+		@Override
+		public boolean deleteIfExists(String name) throws IOException {
+			return delegate.deleteIfExists(name);
+		}
+
+		@Override
+		public List<String> list() throws IOException {
+			return delegate.list();
+		}
+
+		@Override
+		public int read(String name, long position, byte[] buffer, int offset, int length) throws IOException {
+			return delegate.read(name, position, buffer, offset, length);
+		}
+
+		@Override
+		public java.util.Optional<FileInfo> stat(String name, StatOption... wanted) throws IOException {
+			return delegate.stat(name, wanted);
+		}
 	}
 }
